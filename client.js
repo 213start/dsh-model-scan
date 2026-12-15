@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
     const PACKAGE = '@local/dsh-model-capability-probe';
     const NAMESPACE = 'modelCapabilityProbe';
     /** Shown beside the title so a stale page is obvious after an upgrade. */
-    const BUILD = 'v0.1.6';
+    const BUILD = 'v0.1.7';
     /** pi-ai level names, as the host's reasoning selector spells them. */
     const LEVEL_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
     const POLL_MS = 1500;
@@ -330,7 +330,7 @@ window.__ModuleLoader__.load({
 .mcp-pick-hint{font-size:12px;color:var(--dsw-alias-label-secondary);line-height:1.5}
 .mcp-provider-head{display:inline-flex;gap:6px;align-items:center;font-size:12px;color:var(--dsw-alias-label-primary);cursor:pointer}
 .mcp-provider-head input{margin:0}
-.mcp-pick-models{display:flex;flex-direction:column;gap:10px;max-height:240px;overflow:auto}
+.mcp-pick-models{display:flex;flex-direction:column;gap:10px}
 .mcp-pick-group{display:flex;flex-direction:column;gap:4px}
 .mcp-pick-group-title{font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary)}
 .mcp-pick-model-list{display:flex;flex-direction:column;gap:4px}
