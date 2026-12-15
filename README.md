@@ -33,13 +33,20 @@ the DSH model configuration.
 - DSH `^0.3.0-rc.1`.
 - At least one `llm-pi-ai` provider route with an API-key reference, a base URL and
   a model list.
+- To install from an index, a public Git repository (or one the Host's Git
+  credentials can read). This package is distributed from Git; no npm publish is
+  required.
 
 ## Install
 
-- When an index lists it: **Plugins › Discover**, then install.
-- From the package name: **Plugins › Add plugin**, enter `dsh-model-scan`.
-- From a local checkout: **Plugins › Add plugin** and choose this directory, or use
-  `plugin_manager` `install_bundle` with the absolute directory path.
+- **From a plugin index:** open **Plugins › Discover** and install the listed
+  version (the index entry points at a Git commit).
+- **From Git directly:** **Plugins › Add plugin** with the Git spec
+  `git+https://<host>/<owner>/<repo>.git#<40-hex-commit>`; append
+  `&path:/<directory>` when this package lives in a subdirectory. The same spec
+  works with `plugin_manager` `install_bundle`.
+- **Local development:** **Plugins › Add plugin** and choose this directory, or
+  install the linked directory with `plugin_manager` `install_bundle`.
 
 ## Use
 
@@ -83,11 +90,16 @@ The Host finds the profile directory through the `profileContext` service
 (`{ dir, patchPath }`), not through `DSH_PROFILE_DIR`: that variable is only
 added to model-facing shell calls, so a Host plugin reading it sees nothing.
 
-## Publish to a plugin index
+## Publish from a Git repository
 
-`npm publish` this package, then add an entry to an index (see the DSH
-**Plugin indexes** guide). Replace the publish time with the npm `time` value in
-Unix seconds after publishing, and copy `icon.svg` next to the index:
+No npm publish is needed. Push this repository and tag the release; the index
+generator recognizes `v0.1.8`, `0.1.8` and `dsh-model-scan@0.1.8` tags, and also
+lists the version on the default branch. Record the full 40-character commit SHA
+(`git rev-parse HEAD`) and the commit time in Unix seconds
+(`git log -1 --format=%ct`).
+
+Serve an index JSON and a copy of `icon.svg` from any static host, then add the
+index URL under **Discover › Add index source**:
 
 ```json
 {
@@ -106,7 +118,11 @@ Unix seconds after publishing, and copy `icon.svg` next to the index:
         {
           "version": "0.1.8",
           "publishTimestamp": 0,
-          "source": { "type": "npm" },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/<owner>/<repo>",
+            "commit": "<40-hex-commit>"
+          },
           "engines": { "dsh": "^0.3.0-rc.1" }
         }
       ]
@@ -115,8 +131,15 @@ Unix seconds after publishing, and copy `icon.svg` next to the index:
 }
 ```
 
-Fill `author`, `repository` and `homepage` in `package.json` once the public
-repository and npm account are ready.
+Replace `publishTimestamp` with the commit time and, for a package in a
+subdirectory, add `"path": "<directory>"` inside `source`. The DSH checkout also
+ships a reference generator; give it a text file containing the repository URL
+(`https://…`) and run
+`pnpm --filter @deepseek-ai/dsh-plugin-market-generator start --input plugins.txt --output site/index.json --title "Model tools"`.
+
+Finally, fill `repository`, `homepage` and the display `author` in
+`package.json` once the public repository URL is settled. The manifest must not
+set `"private": true`, or the generator skips the package.
 
 ## License
 
