@@ -1,5 +1,5 @@
 /**
- * Browser half: a "Model capability probe" panel at the foot of the Models settings page.
+ * Browser half: a "Model capability probe" tab on the Plugins page.
  *
  * The Host half is a Remote service; this module mounts its contribution on the
  * DSH API gateway and calls `ctx.remote.modelCapabilityProbe.*` like every
@@ -7,17 +7,17 @@
  * component-local <style> element using only host theme tokens.
  */
 window.__ModuleLoader__.load({
-  id: '@local/dsh-model-capability-probe',
+  id: 'dsh-model-scan',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
     const { useState, useEffect, useRef, useCallback } = React;
 
     const NS = 'model-capability-probe';
-    const PACKAGE = '@local/dsh-model-capability-probe';
+    const PACKAGE = 'dsh-model-scan';
     const NAMESPACE = 'modelCapabilityProbe';
     /** Shown beside the title so a stale page is obvious after an upgrade. */
-    const BUILD = 'v0.1.7';
+    const BUILD = 'v0.1.8';
     /** pi-ai level names, as the host's reasoning selector spells them. */
     const LEVEL_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
     const POLL_MS = 1500;
@@ -1075,7 +1075,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'remote', 'typert'],
+      inject: ['slots', 'locale', 'remote'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'model-capability-probe: dictionaries');
         const t = (key, params) => {
