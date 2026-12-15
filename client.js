@@ -16,6 +16,8 @@ window.__ModuleLoader__.load({
     const NS = 'model-capability-probe';
     const PACKAGE = '@local/dsh-model-capability-probe';
     const NAMESPACE = 'modelCapabilityProbe';
+    /** Shown beside the title so a stale page is obvious after an upgrade. */
+    const BUILD = 'v0.1.1';
     /** pi-ai level names, as the host's reasoning selector spells them. */
     const LEVEL_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
     const POLL_MS = 1500;
@@ -251,6 +253,7 @@ window.__ModuleLoader__.load({
 .mcp-root{margin-top:16px;padding:16px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.5}
 .mcp-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-start;justify-content:space-between}
 .mcp-title{font-size:14px;font-weight:600}
+.mcp-build{margin-left:8px;font-size:11px;font-weight:400;color:var(--dsw-alias-label-secondary)}
 .mcp-desc{margin-top:4px;max-width:72ch;color:var(--dsw-alias-label-secondary)}
 .mcp-pick{margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--dsw-alias-bg-layer-2)}
 .mcp-pick-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;color:var(--dsw-alias-label-secondary);font-size:12px}
@@ -654,7 +657,7 @@ window.__ModuleLoader__.load({
         h('style', { id: 'mcp-style' }, css),
         h('div', { className: 'mcp-head' },
           h('div', null,
-            h('div', { className: 'mcp-title' }, t('title')),
+            h('div', { className: 'mcp-title' }, t('title'), h('span', { className: 'mcp-build' }, BUILD)),
             h('div', { className: 'mcp-desc' }, t('description')))),
         h(ProviderPicker, { t, providers, selected, onChange: (next) => { touched.current = true; setSelected(next); }, disabled: busy || running }),
         h('div', { className: 'mcp-actions' },
