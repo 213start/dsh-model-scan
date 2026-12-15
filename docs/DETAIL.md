@@ -1,6 +1,7 @@
 # Model capability probe
 
 Adds a "Model capability probe" tab to the Plugins page (after the Installed and Discover tabs).
+The top of the panel always shows this profile's `cordis.patch.yml` path and an "Open folder" button, whether or not a probe has run.
 
 ## Use
 
@@ -9,7 +10,8 @@ Adds a "Model capability probe" tab to the Plugins page (after the Installed and
    - whether image input works. A gateway that takes the image while the model does not see it counts as unsupported;
    - which thinking levels the gateway really accepts (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`);
    - whether "Off" actually stops thinking.
-3. After the probe, store the results on the models in one of two ways:
+3. Choose "Stop probe" at any time: finished models keep their results, in-flight requests are aborted, and queued models are marked cancelled; those models are not written.
+4. After the probe, store the results on the models in one of two ways:
    - with "Auto-import" off: tick the models to import in the table (all are ticked by default) and choose "Import selected";
    - with "Auto-import" on: the ticked models are imported when the probe finishes.
 

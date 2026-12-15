@@ -236,29 +236,61 @@ async function pool(items, limit, worker) {
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
 }
 
-/** The profile's configuration file this plugin writes, when the profile is known. */
-function configFile() {
-  const dir = process.env.DSH_PROFILE_DIR
+/**
+ * The running profile's directory.
+ *
+ * The Host process is started with the profile directory as an argument and
+ * publishes it as the `profileContext` service; the `DSH_PROFILE_DIR`
+ * environment variable is only added to model-facing shell calls, so a plugin
+ * that read it here would see nothing. Fall back to the environment for a
+ * source or CLI launch that sets it.
+ * @param ctx - the service context.
+ * @returns absolute profile directory, or null when no profile launched this Host.
+ */
+function profileDir(ctx) {
+  try {
+    const facts = ctx?.get('profileContext')
+    if (typeof facts?.dir === 'string' && facts.dir) return facts.dir
+  } catch { /* no profile context */ }
+  return process.env.DSH_PROFILE_DIR || null
+}
+
+/**
+ * The profile configuration file this plugin writes and the panel links to.
+ * @param ctx - the service context.
+ * @returns absolute path of `cordis.patch.yml`, or null when the profile is unknown.
+ */
+function configFile(ctx) {
+  try {
+    const facts = ctx?.get('profileContext')
+    if (typeof facts?.patchPath === 'string' && facts.patchPath) return facts.patchPath
+  } catch { /* no profile context */ }
+  const dir = profileDir(ctx)
   return dir ? join(dir, 'cordis.patch.yml') : null
 }
 
 /** Where the last probe run is persisted, so the page shows it after a restart too. */
-function runFile() {
-  const dir = process.env.DSH_PROFILE_DIR
+function runFile(ctx) {
+  const dir = profileDir(ctx)
   return dir ? join(dir, '.model-probe-last-run.json') : null
 }
 
-/** Load the persisted run; a run that was interrupted mid-probe is finished. */
-function loadLastRun() {
-  const file = runFile()
+/** Load the persisted run; a run that was interrupted mid-probe is marked cancelled. */
+function loadLastRun(ctx) {
+  const file = runFile(ctx)
   if (!file) return null
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8'))
     if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.models)) return null
     if (parsed.state === 'running') {
-      parsed.state = 'done'
+      // The Host stopped while the probe was running: nothing can resume it.
+      parsed.state = 'cancelled'
       parsed.finishedAt ??= new Date().toISOString()
+      for (const row of parsed.models) {
+        if (row && row.status === 'probing') { row.status = 'skipped'; row.code = 'cancelled' }
+      }
     }
+    parsed.cancelling = false
     return parsed
   } catch {
     return null
@@ -266,8 +298,8 @@ function loadLastRun() {
 }
 
 /** Persist one run (the `cancel` handle is a live function and never stored). */
-function saveLastRun(run) {
-  const file = runFile()
+function saveLastRun(ctx, run) {
+  const file = runFile(ctx)
   if (!file || !run) return
   try {
     const { cancel: _cancel, ...rest } = run
@@ -275,8 +307,8 @@ function saveLastRun(run) {
   } catch { /* best effort */ }
 }
 
-async function backupProfilePatch() {
-  const dir = process.env.DSH_PROFILE_DIR
+async function backupProfilePatch(ctx) {
+  const dir = profileDir(ctx)
   if (!dir) return null
   const source = join(dir, 'cordis.patch.yml')
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-')
@@ -300,7 +332,10 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
     super(ctx, SERVICE)
     // A previous run survives a host restart, so the page shows the same table
     // it showed before instead of randomly appearing empty.
-    this.runs.current = loadLastRun()
+    this.runs.current = loadLastRun(ctx)
+    // Disabling, replacing or restarting the plugin stops its probe instead of
+    // leaving requests in flight with nobody to report to.
+    ctx.effect(() => () => { this.runs.current?.cancel?.() }, 'model-capability-probe: stop a probe on unload')
   }
 
   /**
@@ -308,7 +343,7 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
    * @returns `{ providers, run, configPath }`; `run` is null before the first probe.
    */
   async status() {
-    return { providers: listProviders(readProviders(this.ctx)), run: snapshot(this.runs), configPath: configFile() }
+    return { providers: listProviders(readProviders(this.ctx)), run: snapshot(this.runs), configPath: configFile(this.ctx) }
   }
 
   /**
@@ -316,7 +351,7 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
    * @returns the file path and whether the reveal was launched.
    */
   async reveal() {
-    const file = configFile()
+    const file = configFile(this.ctx)
     if (!file) throw new RemoteError('model-probe/no-profile', 'The profile directory is not known')
     const select = existsSync(file)
     const folder = dirname(file)
@@ -343,7 +378,10 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
    * @returns `{ cleared: true }`.
    */
   async reset() {
-    const file = runFile()
+    if (this.runs.current?.state === 'running') {
+      throw new RemoteError('model-probe/running', 'A probe is still running', { id: this.runs.current.id })
+    }
+    const file = runFile(this.ctx)
     if (file) { try { unlinkSync(file) } catch { /* already absent */ } }
     this.runs.current = null
     return { cleared: true }
@@ -363,7 +401,7 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
     if (selected.length === 0) throw new RemoteError('model-probe/no-provider', 'Select at least one provider to probe')
     const dictionary = readProviders(this.ctx)
     const { targets, skipped } = collectTargets(dictionary, selected)
-    const run = { id: Date.now(), state: 'running', startedAt: new Date().toISOString(), finishedAt: null, notice: null, providers: selected, models: [] }
+    const run = { id: Date.now(), state: 'running', cancelling: false, startedAt: new Date().toISOString(), finishedAt: null, notice: null, providers: selected, models: [] }
     for (const item of skipped) run.models.push({ ...item, status: 'skipped', note: null, detail: '' })
     for (const target of targets) {
       run.models.push({
@@ -382,11 +420,21 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
   async execute(run, targets) {
     const controller = new AbortController()
     run.cancel = () => controller.abort()
+    const aborted = () => controller.signal.aborted
+    // A cancelled target keeps no partial probe facts: importing a half-detected
+    // model would write capabilities the probe could not establish.
+    const cancelRow = (row) => {
+      row.status = 'skipped'
+      row.code = 'cancelled'
+      row.detail = ''
+      row.probe = null
+    }
     // Keys are resolved once per provider per run and never stored on the run.
     const keys = new Map()
     await pool(targets, CONCURRENCY, async (target) => {
       const row = run.models.find((m) => m.provider === target.provider && m.model === target.model)
-      if (!row || controller.signal.aborted) { if (row) { row.status = 'skipped'; row.code = 'cancelled' } return }
+      if (!row) return
+      if (aborted()) { cancelRow(row); return }
       row.status = 'probing'
       try {
         if (!keys.has(target.provider)) keys.set(target.provider, (await this.ctx.credentials.resolve(target.profile.apiKeyEnv))?.value)
@@ -397,21 +445,51 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
         }
         const compat = resolveCompat(target.profile.baseURL, { ...target.profile.compat, ...target.entry.compat })
         const probe = await probeModel({ api: target.api, baseURL: target.profile.baseURL, model: target.model, apiKey, headers: target.profile.headers, compat }, target.entry.reasoningEfforts, controller.signal)
+        if (aborted()) { cancelRow(row); return }
         row.probe = probe
         Object.assign(row, propose(target.entry, target.profile, probe))
         if (!probe.baseline.ok) {
           row.status = 'failed'; row.code = `baseline-${probe.baseline.code}`; row.detail = probe.baseline.message
-        } else if (controller.signal.aborted) {
-          row.status = 'skipped'; row.code = 'cancelled'
         } else row.status = 'done'
       } catch (error) {
-        row.status = 'failed'; row.code = 'internal'; row.detail = String(error?.message ?? error)
+        if (aborted()) cancelRow(row)
+        else {
+          row.status = 'failed'; row.code = 'internal'; row.detail = String(error?.message ?? error)
+        }
       }
     })
+    const cancelled = aborted() || run.cancelling === true
+    if (cancelled) {
+      for (const row of run.models) if (row.status === 'pending' || row.status === 'probing') cancelRow(row)
+    }
     if (run.models.some((m) => m.probe?.validates === false)) run.notice = 'gateway-does-not-validate-effort'
-    run.state = 'done'
+    run.state = cancelled ? 'cancelled' : 'done'
+    run.cancelling = false
     run.finishedAt = new Date().toISOString()
-    saveLastRun(run)
+    run.cancel = undefined
+    saveLastRun(this.ctx, run)
+  }
+
+  /**
+   * Stop the running probe. Targets that already finished keep their results;
+   * the in-flight and queued targets become "cancelled". The run settles as
+   * `cancelled` once every worker has stopped, which `status` reports.
+   * @returns whether a running probe was asked to stop, and its identity.
+   */
+  async cancel() {
+    const run = this.runs.current
+    if (!run || run.state !== 'running' || typeof run.cancel !== 'function') {
+      return { cancelled: false, state: run?.state ?? null }
+    }
+    run.cancelling = true
+    run.cancel()
+    saveLastRun(this.ctx, run)
+    return {
+      cancelled: true,
+      id: run.id,
+      done: run.models.filter((m) => m.status !== 'pending' && m.status !== 'probing').length,
+      total: run.models.length,
+    }
   }
 
   /**
@@ -431,7 +509,7 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
     if (selected.length === 0) throw new RemoteError('model-probe/nothing-to-apply', 'There is nothing to write')
     const entry = this.ctx.configEditor.entries().find((candidate) => candidate.id === PI_AI_ENTRY)
     if (!entry) throw new RemoteError('model-probe/entry-not-found', 'The llm-pi-ai configuration entry was not found')
-    const backup = await backupProfilePatch()
+    const backup = await backupProfilePatch(this.ctx)
     const byProvider = new Map()
     for (const row of selected) {
       if (!byProvider.has(row.provider)) byProvider.set(row.provider, [])
@@ -458,9 +536,9 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
       }
     }
     for (const row of selected) { row.changed = false; row.current = row.proposed }
-    saveLastRun(run)
+    saveLastRun(this.ctx, run)
     return { applied, backup, defaultModelAdjusted }
   }
 }
 
-for (const method of ['status', 'start', 'apply', 'reveal', 'reset']) expose(ModelCapabilityProbe, method)
+for (const method of ['status', 'start', 'cancel', 'apply', 'reveal', 'reset']) expose(ModelCapabilityProbe, method)

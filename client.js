@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
     const PACKAGE = '@local/dsh-model-capability-probe';
     const NAMESPACE = 'modelCapabilityProbe';
     /** Shown beside the title so a stale page is obvious after an upgrade. */
-    const BUILD = 'v0.1.1';
+    const BUILD = 'v0.1.2';
     /** pi-ai level names, as the host's reasoning selector spells them. */
     const LEVEL_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
     const POLL_MS = 1500;
@@ -45,7 +45,7 @@ window.__ModuleLoader__.load({
     }
     const CONTRIBUTION = {
       package: PACKAGE,
-      descriptors: [descriptor('status', []), descriptor('start', ['providers']), descriptor('apply', ['providers', 'models']), descriptor('reveal', []), descriptor('reset', [])],
+      descriptors: [descriptor('status', []), descriptor('start', ['providers']), descriptor('cancel', []), descriptor('apply', ['providers', 'models']), descriptor('reveal', []), descriptor('reset', [])],
     };
 
     const zh = {
@@ -64,6 +64,9 @@ window.__ModuleLoader__.load({
       start: '开始检测',
       startCount: '开始检测（{count}）',
       restart: '重新检测',
+      stop: '停止检测',
+      stopping: '正在停止…',
+      cancelledSummary: '检测已取消：已处理 {done}/{total}，已完成检测的模型仍可导入。',
       restartConfirm: '重新检测会丢弃尚未写入的结果，继续吗？',
       probing: '检测中 {done}/{total}',
       applyOne: '导入',
@@ -84,6 +87,8 @@ window.__ModuleLoader__.load({
       backup: '写入前的配置已备份到 {path}',
       backupMissing: '未能自动备份配置文件，请手动备份。',
       configPathLabel: '配置文件：{path}',
+      configPathLoading: '配置文件：读取中…',
+      configPathUnknown: '配置文件路径不可用：当前 Host 没有提供用户配置目录。',
       openFolder: '打开所在目录',
       clearResults: '清空结果',
       clearConfirm: '清空后页面回到「尚未检测」，已导入的模型配置不受影响。继续吗？',
@@ -164,6 +169,9 @@ window.__ModuleLoader__.load({
       start: 'Start probe',
       startCount: 'Start probe ({count})',
       restart: 'Probe again',
+      stop: 'Stop probe',
+      stopping: 'Stopping…',
+      cancelledSummary: 'Probe cancelled: {done}/{total} processed; the models probed before the stop can still be imported.',
       restartConfirm: 'Probing again discards results that were not written yet. Continue?',
       probing: 'Probing {done}/{total}',
       applyOne: 'Import',
@@ -184,6 +192,8 @@ window.__ModuleLoader__.load({
       backup: 'The previous configuration was backed up to {path}',
       backupMissing: 'The configuration file could not be backed up automatically; back it up yourself.',
       configPathLabel: 'Config file: {path}',
+      configPathLoading: 'Config file: loading…',
+      configPathUnknown: 'Config file path unavailable: the Host did not provide the user profile directory.',
       openFolder: 'Open folder',
       clearResults: 'Clear results',
       clearConfirm: 'Clearing returns the page to "not probed"; imported model configuration is not affected. Continue?',
@@ -269,6 +279,8 @@ window.__ModuleLoader__.load({
 .mcp-btn-link{border:0;background:none;padding:0;color:var(--dsw-alias-brand-primary);font:inherit;font-size:12px;cursor:pointer}
 .mcp-btn-link:disabled{opacity:.5;cursor:default}
 .mcp-btn-primary{background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-bg-base)}
+.mcp-btn-stop{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
+.mcp-btn-stop:hover:not(:disabled){border-color:var(--dsw-alias-state-error-primary);background:var(--dsw-alias-bg-layer-2)}
 .mcp-check{display:inline-flex;gap:6px;align-items:center;color:var(--dsw-alias-label-secondary)}
 .mcp-progress{flex:1;min-width:120px;height:4px;border-radius:2px;background:var(--dsw-alias-bg-layer-2);overflow:hidden}
 .mcp-progress>i{display:block;height:100%;background:var(--dsw-alias-brand-primary);transition:width .3s}
@@ -454,10 +466,13 @@ window.__ModuleLoader__.load({
       const [message, setMessage] = useState(null);
       const [checked, setChecked] = useState({});
       const [configPath, setConfigPath] = useState(null);
+      const [configChecked, setConfigChecked] = useState(false);
+      const [stopRequested, setStopRequested] = useState(false);
       const autoApplied = useRef(null);
       const touched = useRef(false);
       const prevRunId = useRef(null);
       const running = !!(run && run.state === 'running');
+      const stopping = running && (stopRequested || run.cancelling === true);
       const models = run ? run.models : [];
       const changed = models.filter((m) => m.status === 'done' && m.changed);
       const selectedModels = changed.filter((m) => checked[modelKey(m)] !== false);
@@ -467,9 +482,13 @@ window.__ModuleLoader__.load({
         const response = await call('status');
         if (!response.ok) throw new Error(response.error.message);
         setProviders(response.value.providers);
-        if (typeof response.value.configPath === 'string') setConfigPath(response.value.configPath);
+        // The configuration file is shown whether or not a probe exists; the
+        // Host resolves it from its own profile facts, not the shell environment.
+        setConfigPath(typeof response.value.configPath === 'string' && response.value.configPath ? response.value.configPath : null);
+        setConfigChecked(true);
         const nextRun = response.value.run;
         setRun(nextRun);
+        if (!nextRun || nextRun.state !== 'running') setStopRequested(false);
         if (nextRun) {
           // A new run starts with an empty selection; every changed row of the
           // current run defaults to checked unless the user unchecked it.
@@ -624,11 +643,35 @@ window.__ModuleLoader__.load({
         }
       };
 
+      /** Ask the Host to stop the running probe; finished models keep their results. */
+      const stop = async () => {
+        if (!running || stopping) return;
+        setStopRequested(true);
+        try {
+          const response = await call('cancel');
+          if (!response.ok) {
+            setStopRequested(false);
+            const code = response.error.code;
+            const text = t(`reasons.${code}`);
+            report('error', text && text !== `reasons.${code}` ? text : response.error.message);
+          } else if (!response.value.cancelled) {
+            // The run finished between the click and the call.
+            setStopRequested(false);
+          }
+          await refresh();
+        } catch (error) {
+          setStopRequested(false);
+          report('error', interpolate(t('loadFailed'), { reason: error.message }));
+        }
+      };
+
       const failed = models.filter((m) => m.status === 'failed').length;
+      const cancelledCount = models.filter((m) => m.code === 'cancelled').length;
       const progress = run && run.total ? Math.round((run.done / run.total) * 100) : 0;
       let summary = null;
       if (run && !running) {
         if (!models.length) summary = ['warn', t('noProviders')];
+        else if (run.state === 'cancelled' || cancelledCount) summary = ['warn', interpolate(t('cancelledSummary'), { done: run.done, total: run.total })];
         else if (run.notice === 'gateway-does-not-validate-effort') summary = ['warn', t('gatewayNoValidate')];
         else if (!models.some((m) => m.status === 'done')) summary = ['warn', t('noneSucceeded')];
         else if (failed) summary = ['warn', interpolate(t('someFailed'), { count: failed })];
@@ -658,13 +701,22 @@ window.__ModuleLoader__.load({
         h('div', { className: 'mcp-head' },
           h('div', null,
             h('div', { className: 'mcp-title' }, t('title'), h('span', { className: 'mcp-build' }, BUILD)),
-            h('div', { className: 'mcp-desc' }, t('description')))),
+            h('div', { className: 'mcp-desc' }, t('description')),
+            // The profile whose configuration this plugin writes is part of the
+            // panel itself, so it is visible before, during and after a probe.
+            h('div', { className: 'mcp-path' },
+              h('code', { className: 'mcp-path-text' }, configPath
+                ? interpolate(t('configPathLabel'), { path: configPath })
+                : t(configChecked ? 'configPathUnknown' : 'configPathLoading')),
+              configPath ? h('button', { type: 'button', className: 'mcp-btn mcp-path-open', onClick: revealFolder }, t('openFolder')) : null))),
         h(ProviderPicker, { t, providers, selected, onChange: (next) => { touched.current = true; setSelected(next); }, disabled: busy || running }),
         h('div', { className: 'mcp-actions' },
           running ? h('span', { className: 'mcp-dim' }, interpolate(t('probing'), { done: run.done, total: run.total })) : null,
           running ? h('div', { className: 'mcp-progress', role: 'progressbar', 'aria-valuenow': progress, 'aria-valuemin': 0, 'aria-valuemax': 100 }, h('i', { style: { width: `${progress}%` } })) : null,
           h('button', { type: 'button', className: `mcp-btn${changed.length ? '' : ' mcp-btn-primary'}`, disabled: busy || running || !selected.size, onClick: start },
             run ? t('restart') : interpolate(t('startCount'), { count: selected.size })),
+          running ? h('button', { type: 'button', className: 'mcp-btn mcp-btn-stop', disabled: busy || stopping, onClick: stop },
+            stopping ? t('stopping') : t('stop')) : null,
           h('button', { type: 'button', className: 'mcp-btn', disabled: busy || running || !run, onClick: clearResults }, t('clearResults')),
           changed.length ? h('span', { className: 'mcp-pick-dim' },
             h('button', { type: 'button', className: 'mcp-btn-link', disabled: busy || running, onClick: () => setChecked(Object.fromEntries(changed.map((m) => [modelKey(m), true]))) }, t('pickAll')),
@@ -680,11 +732,6 @@ window.__ModuleLoader__.load({
           message.path ? h('div', { className: 'mcp-path' },
             h('code', { className: 'mcp-path-text' }, message.path),
             h('button', { type: 'button', className: 'mcp-btn mcp-path-open', onClick: revealFolder }, t('openFolder'))) : null) : null,
-        // The configuration file this plugin writes is always reachable, whether
-        // or not an import just ran.
-        configPath ? h('div', { className: 'mcp-path' },
-          h('code', { className: 'mcp-path-text' }, interpolate(t('configPathLabel'), { path: configPath })),
-          h('button', { type: 'button', className: 'mcp-btn mcp-path-open', onClick: revealFolder }, t('openFolder'))) : null,
         table);
     }
 
