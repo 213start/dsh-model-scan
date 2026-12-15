@@ -426,15 +426,18 @@ window.__ModuleLoader__.load({
         const byKey = new Map((providers || []).map((provider) => [provider.key, provider]));
         for (const item of run.selection) {
           const provider = byKey.get(item.provider);
-          if (!provider) continue;
-          const models = Array.isArray(item.models) ? item.models : (provider.models || []).map((model) => model.id);
-          for (const model of models) keys.add(modelKeyOf(item.provider, model));
+          if (!provider || !provider.probeable) continue;
+          // Only models the current configuration still offers, so a removed or
+          // renamed model cannot come back through a saved selection.
+          const allowed = new Set((provider.models || []).map((model) => model.id));
+          const models = Array.isArray(item.models) ? item.models : [...allowed];
+          for (const model of models) if (allowed.has(model)) keys.add(modelKeyOf(item.provider, model));
         }
         return keys;
       }
       const routes = Array.isArray(run.providers) ? run.providers : [];
       for (const provider of providers || []) {
-        if (!routes.includes(provider.key)) continue;
+        if (!provider.probeable || !routes.includes(provider.key)) continue;
         for (const model of provider.models || []) keys.add(modelKeyOf(provider.key, model.id));
       }
       return keys;
