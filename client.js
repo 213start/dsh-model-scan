@@ -66,6 +66,7 @@ window.__ModuleLoader__.load({
       restart: '重新检测',
       stop: '停止检测',
       stopping: '正在停止…',
+      cancelledRow: '已取消',
       cancelledSummary: '检测已取消：已处理 {done}/{total}，已完成检测的模型仍可导入。',
       restartConfirm: '重新检测会丢弃尚未写入的结果，继续吗？',
       probing: '检测中 {done}/{total}',
@@ -171,6 +172,7 @@ window.__ModuleLoader__.load({
       restart: 'Probe again',
       stop: 'Stop probe',
       stopping: 'Stopping…',
+      cancelledRow: 'Cancelled',
       cancelledSummary: 'Probe cancelled: {done}/{total} processed; the models probed before the stop can still be imported.',
       restartConfirm: 'Probing again discards results that were not written yet. Continue?',
       probing: 'Probing {done}/{total}',
@@ -280,7 +282,7 @@ window.__ModuleLoader__.load({
 .mcp-btn-link:disabled{opacity:.5;cursor:default}
 .mcp-btn-primary{background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-bg-base)}
 .mcp-btn-stop{border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}
-.mcp-btn-stop:hover:not(:disabled){border-color:var(--dsw-alias-state-error-primary);background:var(--dsw-alias-bg-layer-2)}
+.mcp-btn-stop:hover:not(:disabled){border-color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,transparent)}
 .mcp-check{display:inline-flex;gap:6px;align-items:center;color:var(--dsw-alias-label-secondary)}
 .mcp-progress{flex:1;min-width:120px;height:4px;border-radius:2px;background:var(--dsw-alias-bg-layer-2);overflow:hidden}
 .mcp-progress>i{display:block;height:100%;background:var(--dsw-alias-brand-primary);transition:width .3s}
@@ -342,6 +344,11 @@ window.__ModuleLoader__.load({
       return text && text !== `codes.${code}` ? text : fallback || code;
     }
 
+    function reasonText(t, code, fallback) {
+      const text = t(`reasons.${code}`);
+      return text && text !== `reasons.${code}` ? text : fallback || code;
+    }
+
     const modelKey = (m) => `${m.provider}/${m.model}`;
 
     /** Group result rows by their provider route, keeping the run's order. */
@@ -384,6 +391,7 @@ window.__ModuleLoader__.load({
       switch (row.status) {
         case 'done': return row.changed ? h('span', { className: 'mcp-tag mcp-tag-changed' }, t('changed')) : h('span', { className: 'mcp-tag mcp-tag-ok' }, t('unchanged'));
         case 'failed': return h('span', { className: 'mcp-tag mcp-tag-failed' }, t('failed'));
+        case 'cancelled': return h('span', { className: 'mcp-tag' }, t('cancelledRow'));
         case 'skipped': return h('span', { className: 'mcp-tag' }, t('skipped'));
         case 'probing': return h('span', { className: 'mcp-tag' }, t('probingOne'));
         default: return h('span', { className: 'mcp-tag' }, t('pending'));
@@ -468,6 +476,7 @@ window.__ModuleLoader__.load({
       const [configPath, setConfigPath] = useState(null);
       const [configChecked, setConfigChecked] = useState(false);
       const [stopRequested, setStopRequested] = useState(false);
+      const [providersError, setProvidersError] = useState(null);
       const autoApplied = useRef(null);
       const touched = useRef(false);
       const prevRunId = useRef(null);
@@ -479,9 +488,20 @@ window.__ModuleLoader__.load({
 
       const report = useCallback((kind, text, path) => setMessage({ kind, text, path }), []);
       const refresh = useCallback(async () => {
-        const response = await call('status');
-        if (!response.ok) throw new Error(response.error.message);
+        let response;
+        try {
+          response = await call('status');
+        } catch (error) {
+          // Even a failed status keeps the path row honest instead of "loading".
+          setConfigChecked(true);
+          throw error;
+        }
+        if (!response.ok) {
+          setConfigChecked(true);
+          throw new Error(response.error.message);
+        }
         setProviders(response.value.providers);
+        setProvidersError(response.value.providersError ?? null);
         // The configuration file is shown whether or not a probe exists; the
         // Host resolves it from its own profile facts, not the shell environment.
         setConfigPath(typeof response.value.configPath === 'string' && response.value.configPath ? response.value.configPath : null);
@@ -666,7 +686,7 @@ window.__ModuleLoader__.load({
       };
 
       const failed = models.filter((m) => m.status === 'failed').length;
-      const cancelledCount = models.filter((m) => m.code === 'cancelled').length;
+      const cancelledCount = models.filter((m) => m.status === 'cancelled').length;
       const progress = run && run.total ? Math.round((run.done / run.total) * 100) : 0;
       let summary = null;
       if (run && !running) {
@@ -709,6 +729,8 @@ window.__ModuleLoader__.load({
                 ? interpolate(t('configPathLabel'), { path: configPath })
                 : t(configChecked ? 'configPathUnknown' : 'configPathLoading')),
               configPath ? h('button', { type: 'button', className: 'mcp-btn mcp-path-open', onClick: revealFolder }, t('openFolder')) : null))),
+        providersError ? h('div', { className: 'mcp-notice mcp-notice-warn' },
+          reasonText(t, providersError.code, providersError.message)) : null,
         h(ProviderPicker, { t, providers, selected, onChange: (next) => { touched.current = true; setSelected(next); }, disabled: busy || running }),
         h('div', { className: 'mcp-actions' },
           running ? h('span', { className: 'mcp-dim' }, interpolate(t('probing'), { done: run.done, total: run.total })) : null,

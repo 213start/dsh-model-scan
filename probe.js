@@ -386,10 +386,11 @@ export async function probeModel(target, current, signal) {
   const result = {
     baseline: null, vision: 'unknown', visionDetail: '', visionVerified: false,
     levelsProbed: probesLevels(target.api), levels: [], validates: null, off: { state: 'unknown', wire: undefined, detail: '' },
+    cancelled: false,
   }
   const baseline = await call(target, { kind: 'text' }, signal)
   result.baseline = { ok: baseline.ok, status: baseline.status, code: baseline.code, message: baseline.message, thinking: baseline.thinking }
-  if (signal?.aborted) return result
+  if (signal?.aborted) { result.cancelled = true; return result }
   if (!baseline.ok) return result
 
   const vision = await call(target, { kind: 'vision' }, signal)
@@ -416,12 +417,12 @@ export async function probeModel(target, current, signal) {
     result.visionDetail = vision.message || vision.code
   }
 
-  if (signal?.aborted) return result
+  if (signal?.aborted) { result.cancelled = true; return result }
   if (!result.levelsProbed) return result
 
   const configured = current && typeof current === 'object' ? current : {}
   for (const level of LEVELS) {
-    if (signal?.aborted) return result
+    if (signal?.aborted) { result.cancelled = true; return result }
     const wire = typeof configured[level] === 'string' ? configured[level] : level
     const attempt = await call(target, { kind: 'text', level: { level, wire } }, signal)
     result.levels.push({
@@ -431,7 +432,7 @@ export async function probeModel(target, current, signal) {
     })
   }
 
-  if (signal?.aborted) return result
+  if (signal?.aborted) { result.cancelled = true; return result }
   const control = await call(target, { kind: 'text', control: CONTROL_VALUE }, signal)
   result.validates = !control.ok && control.code === 'rejected'
   if (control.code !== 'rejected' && !control.ok) result.validates = null
@@ -440,7 +441,7 @@ export async function probeModel(target, current, signal) {
   // useful when thinking actually stops; a model that never thinks needs no wire.
   const candidates = [...new Set([configured.off, 'none', 'off', 'disabled'].filter((value) => typeof value === 'string' && value))]
   for (const wire of candidates) {
-    if (signal?.aborted) return result
+    if (signal?.aborted) { result.cancelled = true; return result }
     const attempt = await call(target, { kind: 'text', off: wire }, signal)
     if (attempt.ok && !attempt.thinking) {
       result.off = { state: 'supported', wire, detail: '' }

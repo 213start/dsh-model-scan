@@ -287,7 +287,10 @@ function loadLastRun(ctx) {
       parsed.state = 'cancelled'
       parsed.finishedAt ??= new Date().toISOString()
       for (const row of parsed.models) {
-        if (row && row.status === 'probing') { row.status = 'skipped'; row.code = 'cancelled' }
+        if (row && (row.status === 'probing' || row.status === 'pending')) {
+          row.status = 'cancelled'
+          row.code = 'cancelled'
+        }
       }
     }
     parsed.cancelling = false
@@ -343,7 +346,16 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
    * @returns `{ providers, run, configPath }`; `run` is null before the first probe.
    */
   async status() {
-    return { providers: listProviders(readProviders(this.ctx)), run: snapshot(this.runs), configPath: configFile(this.ctx) }
+    // A broken llm-pi-ai entry must not hide the panel (or the configuration
+    // path it always shows): report the failure beside an empty route list.
+    let providers = []
+    let providersError = null
+    try {
+      providers = listProviders(readProviders(this.ctx))
+    } catch (error) {
+      providersError = { code: error?.code ?? 'model-probe/config-unavailable', message: String(error?.message ?? error) }
+    }
+    return { providers, providersError, run: snapshot(this.runs), configPath: configFile(this.ctx) }
   }
 
   /**
@@ -424,7 +436,7 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
     // A cancelled target keeps no partial probe facts: importing a half-detected
     // model would write capabilities the probe could not establish.
     const cancelRow = (row) => {
-      row.status = 'skipped'
+      row.status = 'cancelled'
       row.code = 'cancelled'
       row.detail = ''
       row.probe = null
@@ -445,11 +457,14 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
         }
         const compat = resolveCompat(target.profile.baseURL, { ...target.profile.compat, ...target.entry.compat })
         const probe = await probeModel({ api: target.api, baseURL: target.profile.baseURL, model: target.model, apiKey, headers: target.profile.headers, compat }, target.entry.reasoningEfforts, controller.signal)
-        if (aborted()) { cancelRow(row); return }
-        row.probe = probe
-        Object.assign(row, propose(target.entry, target.profile, probe))
-        if (!probe.baseline.ok) {
-          row.status = 'failed'; row.code = `baseline-${probe.baseline.code}`; row.detail = probe.baseline.message
+        // A probe cut short by the stop carries no complete facts; one that
+        // finished just before the stop does, and stays importable.
+        if (probe.cancelled) { cancelRow(row); return }
+        const { cancelled: _cancelled, ...facts } = probe
+        row.probe = facts
+        Object.assign(row, propose(target.entry, target.profile, facts))
+        if (!facts.baseline.ok) {
+          row.status = 'failed'; row.code = `baseline-${facts.baseline.code}`; row.detail = facts.baseline.message
         } else row.status = 'done'
       } catch (error) {
         if (aborted()) cancelRow(row)
