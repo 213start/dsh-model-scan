@@ -34,8 +34,7 @@ the DSH model configuration.
 - At least one `llm-pi-ai` provider route with an API-key reference, a base URL and
   a model list.
 - To install from an index, a public Git repository (or one the Host's Git
-  credentials can read). This package is distributed from Git; no npm publish is
-  required.
+  credentials can read). This package is distributed from Git.
 
 ## Install
 
@@ -92,9 +91,9 @@ added to model-facing shell calls, so a Host plugin reading it sees nothing.
 
 ## Publish from a Git repository
 
-No npm publish is needed. Push this repository and tag the release; the index
-generator recognizes `v0.1.8`, `0.1.8` and `dsh-model-scan@0.1.8` tags, and also
-lists the version on the default branch. Record the full 40-character commit SHA
+Push this repository and tag the release; the index generator recognizes
+`v0.1.8`, `0.1.8` and `dsh-model-scan@0.1.8` tags, and also lists the version on
+the default branch. Record the full 40-character commit SHA
 (`git rev-parse HEAD`) and the commit time in Unix seconds
 (`git log -1 --format=%ct`).
 
