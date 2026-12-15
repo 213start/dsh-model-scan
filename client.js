@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
     const PACKAGE = '@local/dsh-model-capability-probe';
     const NAMESPACE = 'modelCapabilityProbe';
     /** Shown beside the title so a stale page is obvious after an upgrade. */
-    const BUILD = 'v0.1.5';
+    const BUILD = 'v0.1.6';
     /** pi-ai level names, as the host's reasoning selector spells them. */
     const LEVEL_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
     const POLL_MS = 1500;
@@ -53,6 +53,8 @@ window.__ModuleLoader__.load({
       description: '向每个模型发送几条极短的请求，识别它是否支持图片输入、网关实际接受哪些思考档位，以及“关闭”是否真的停止思考。每个模型约 10–30 秒，期间可以离开本页，检测会在后台继续。检测完成后，可在表格中勾选要写入的模型（默认全部勾选）。',
       pick: '选择要检测的提供方与模型',
       pickCount: '已选 {count} 个模型',
+      pickCountDetail: '已选 {count} 个模型（{detail}）',
+      pickPartial: '已选 {count}',
       pickKeysTitle: '提供方（API Key）',
       pickModelsTitle: '检测模型',
       pickModelsHint: '勾选左侧的提供方后，这里会列出它的模型；取消勾选某个模型即可跳过它。',
@@ -88,6 +90,8 @@ window.__ModuleLoader__.load({
       gatewayNoValidate: '部分网关不校验思考档位参数（任意值都会被接受），这些模型无法可靠识别档位，将保留现有配置。',
       gatewayNoValidateShort: '网关不校验档位参数，无法可靠识别，保持现有配置',
       applied: '已导入 {count} 个模型的配置。',
+      appliedDetail: '已导入 {count} 个模型（{detail}）。',
+      startConfirmMulti: '将检测 {count} 个模型（{detail}），完成后自动写入配置。继续吗？',
       defaultAdjusted: '默认模型 {model} 原来的档位 {from} 不再提供，已改为 {to}。',
       backup: '写入前的配置已备份到 {path}',
       backupMissing: '未能自动备份配置文件，请手动备份。',
@@ -181,6 +185,8 @@ window.__ModuleLoader__.load({
       description: 'Sends a few very short requests to each model to learn whether it accepts image input, which thinking levels its gateway really accepts, and whether "off" actually stops thinking. About 10–30 s per model; you may leave this page, the probe continues in the background. After the probe, tick the models to write (all are ticked by default).',
       pick: 'Providers and models to probe',
       pickCount: '{count} models selected',
+      pickCountDetail: '{count} models selected ({detail})',
+      pickPartial: '{count} selected',
       pickKeysTitle: 'Providers (API keys)',
       pickModelsTitle: 'Models to probe',
       pickModelsHint: 'Tick a provider on the left; its models appear here. Untick a model to skip it.',
@@ -216,6 +222,8 @@ window.__ModuleLoader__.load({
       gatewayNoValidate: 'Some gateway accepts any thinking-level value, so its levels cannot be detected reliably; those models keep their current configuration.',
       gatewayNoValidateShort: 'The gateway does not validate level values; the current configuration is kept',
       applied: 'Imported the configuration of {count} models.',
+      appliedDetail: 'Imported {count} models ({detail}).',
+      startConfirmMulti: 'Probe {count} models ({detail}) and import them automatically. Continue?',
       defaultAdjusted: 'The default model {model} no longer offers {from}; switched to {to}.',
       backup: 'The previous configuration was backed up to {path}',
       backupMissing: 'The configuration file could not be backed up automatically; back it up yourself.',
@@ -314,6 +322,7 @@ window.__ModuleLoader__.load({
 .mcp-pick{margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--dsw-alias-bg-layer-2)}
 .mcp-pick-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;color:var(--dsw-alias-label-secondary);font-size:12px}
 .mcp-pick-count{margin-left:8px;color:var(--dsw-alias-label-secondary)}
+.mcp-pick-partial{margin-left:6px;color:var(--dsw-alias-state-warn-primary);font-size:12px}
 .mcp-pick-body{display:grid;grid-template-columns:minmax(150px,34%) minmax(0,1fr);gap:12px;margin-top:8px;align-items:start}
 .mcp-pick-keys{display:flex;flex-direction:column;gap:6px;min-width:0}
 .mcp-pick-panel{min-width:0;border-left:1px solid var(--dsw-alias-border-l1);padding-left:12px}
@@ -571,9 +580,19 @@ window.__ModuleLoader__.load({
         if (checked) next.add(key); else next.delete(key);
         onChange(next);
       };
+      const chosenByProvider = providers
+        .map((provider) => ({
+          name: provider.displayName || provider.key,
+          count: (provider.models || []).filter((model) => selected.has(modelKeyOf(provider.key, model.id))).length,
+        }))
+        .filter((entry) => entry.count > 0);
+      const detail = chosenByProvider.map((entry) => entry.name + ' ' + entry.count).join(' · ');
       return h('div', { className: 'mcp-pick', role: 'group', 'aria-label': t('pick') },
         h('div', { className: 'mcp-pick-head' },
-          h('span', null, t('pick'), h('span', { className: 'mcp-pick-count' }, interpolate(t('pickCount'), { count: selected.size }))),
+          h('span', null, t('pick'), h('span', { className: 'mcp-pick-count' },
+            detail
+              ? interpolate(t('pickCountDetail'), { count: selected.size, detail })
+              : interpolate(t('pickCount'), { count: selected.size }))),
           h('span', null,
             h('button', { type: 'button', className: 'mcp-btn-link', disabled: disabled || !allKeys.length, onClick: () => onChange(new Set(allKeys)) }, t('pickAll')),
             ' · ',
@@ -596,7 +615,9 @@ window.__ModuleLoader__.load({
                 }),
                 provider.displayName || provider.key,
                 ` (${provider.modelCount})`,
-                provider.probeable ? null : h('span', { className: 'mcp-pick-dim' }, ' — ' + codeText(t, provider.reason, provider.reason)));
+                provider.probeable
+                  ? (some ? h('span', { className: 'mcp-pick-partial' }, interpolate(t('pickPartial'), { count: chosen })) : null)
+                  : h('span', { className: 'mcp-pick-dim' }, ' — ' + codeText(t, provider.reason, provider.reason)));
             })),
           h('div', { className: 'mcp-pick-panel', role: 'group', 'aria-label': t('pickModelsTitle') },
             h('div', { className: 'mcp-pick-panel-title' }, t('pickModelsTitle')),
@@ -721,7 +742,11 @@ window.__ModuleLoader__.load({
             report('error', text && text !== `reasons.${code}` ? text : response.error.message);
           } else {
             const result = response.value;
-            const lines = [interpolate(t('applied'), { count: result.applied.length })];
+            const counts = new Map();
+            for (const item of result.applied) counts.set(item.provider, (counts.get(item.provider) || 0) + 1);
+            const names = new Map(providers.map((provider) => [provider.key, provider.displayName || provider.key]));
+            const detail = [...counts].map(([provider, count]) => (names.get(provider) || provider) + ' ' + count).join(' · ');
+            const lines = [interpolate(t(detail ? 'appliedDetail' : 'applied'), { count: result.applied.length, detail })];
             if (result.defaultModelAdjusted) lines.push(interpolate(t('defaultAdjusted'), { model: result.defaultModelAdjusted.model, from: result.defaultModelAdjusted.from, to: result.defaultModelAdjusted.to || '—' }));
             if (result.backup) lines.push(interpolate(t('backup'), { path: result.backup }));
             report(result.backup ? 'ok' : 'warn', lines.join(' ') + (result.backup ? '' : ' ' + t('backupMissing')), result.backup || configPath);
@@ -734,7 +759,7 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy(false);
         }
-      }, [t, report, refresh, refreshBackups, call, selectedModels]);
+      }, [t, report, refresh, refreshBackups, call, providers, selectedModels]);
 
       // Load the provider list and the last run once; poll only while a run is in progress, one loop at a time.
       useEffect(() => {
@@ -816,6 +841,13 @@ window.__ModuleLoader__.load({
           byProvider.get(provider).push(model);
         }
         const selection = [...byProvider].map(([provider, models]) => ({ provider, models }));
+        // Auto-import skips reviewing the results; a selection spanning several
+        // keys names each key and its model count before anything is probed.
+        if (autoApply && selection.length > 1) {
+          const names = new Map(providers.map((provider) => [provider.key, provider.displayName || provider.key]));
+          const detail = selection.map((item) => (names.get(item.provider) || item.provider) + ' ' + item.models.length).join(' · ');
+          if (!window.confirm(interpolate(t('startConfirmMulti'), { count: selected.size, detail }))) return;
+        }
         const pending = run && run.models.some((m) => m.status === 'done' && m.changed);
         if (pending && !window.confirm(t('restartConfirm'))) return;
         setBusy(true);
