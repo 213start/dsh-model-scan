@@ -1,0 +1,416 @@
+/**
+ * Host half of the model capability probe, exposed the standard way: a Cordis
+ * Service whose public methods are Remote endpoints (`@Remote`), so the browser
+ * half calls them through `ctx.remote.modelCapabilityProbe.*` over the DSH API
+ * gateway instead of a private HTTP route.
+ *
+ * The service reads the `providers` dictionary of `@deepseek-ai/dsh-llm-pi-ai`,
+ * probes the models of the providers the user selected (image input, thinking
+ * levels), and writes the detected `input` / `reasoningEfforts` back through the
+ * config editor so the reasoning selector only offers levels the gateway accepts.
+ */
+import { copyFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { probeModel, resolveCompat, SUPPORTED_APIS } from './probe.js'
+
+/**
+ * Load the Typert protocol from the running DSH installation.
+ *
+ * A bundle linked from a local directory has no `node_modules` of its own, so
+ * the DSH packages it imports are resolved from the installation the Host runs
+ * from (`DSH_INSTALL_DIR`, or the Desktop app beside the executable). An
+ * installed bundle that carries the dependency falls through to the plain import.
+ */
+async function loadTypertProtocol() {
+  const candidates = []
+  if (process.env.DSH_INSTALL_DIR) candidates.push(process.env.DSH_INSTALL_DIR)
+  if (process.execPath) candidates.push(join(process.execPath, '..', 'resources', 'app.asar', 'dsh', 'node_modules', '@deepseek-ai', 'dsh'))
+  for (const anchor of candidates) {
+    try {
+      const resolved = createRequire(join(anchor, 'package.json')).resolve('@deepseek-ai/dsh-typert-protocol')
+      return await import(pathToFileURL(resolved).href)
+    } catch { /* try the next anchor */ }
+  }
+  return import('@deepseek-ai/dsh-typert-protocol')
+}
+
+const { Remote, RemoteError, TypertRemoteService } = await loadTypertProtocol()
+
+const PI_AI_ENTRY = 'include:llm-pi-ai'
+const SERVICE = 'modelCapabilityProbe'
+const CONCURRENCY = 2
+
+/**
+ * Mark a public instance method as a Remote endpoint. This is the `@Remote`
+ * decorator applied without a build step: the protocol's decorator is invoked
+ * with the method context the ECMAScript decorator syntax would supply, and its
+ * initializer then runs against the class prototype.
+ * @param serviceClass - the Service class.
+ * @param method - public instance method name.
+ */
+function expose(serviceClass, method) {
+  const initializers = []
+  Remote(undefined, {
+    kind: 'method',
+    name: method,
+    static: false,
+    private: false,
+    access: { has: (object) => method in object, get: (object) => object[method] },
+    addInitializer: (initializer) => initializers.push(initializer),
+  })
+  for (const initializer of initializers) initializer.call(Object.create(serviceClass.prototype))
+}
+
+/**
+ * Deep equality that treats a null-valued key as absent. `off: null` means
+ * "offer Off with the protocol's own default", which is what an omission
+ * already expresses for a model that does not think by default; comparing the
+ * two spellings as different made such a model flip between pending and
+ * in-sync whenever its default thinking state was detected differently.
+ * @param value - JSON value to normalize.
+ * @returns a copy without null-valued object keys, recursively.
+ */
+function normalizeNulls(value) {
+  if (Array.isArray(value)) return value.map(normalizeNulls)
+  if (value !== null && typeof value === 'object') {
+    const next = {}
+    for (const [key, item] of Object.entries(value)) {
+      if (item === null || item === undefined) continue
+      next[key] = normalizeNulls(item)
+    }
+    return next
+  }
+  return value
+}
+
+const same = (a, b) => JSON.stringify(normalizeNulls(a)) === JSON.stringify(normalizeNulls(b))
+
+/** Public, detached view of the current or last run. */
+function snapshot(runs) {
+  const run = runs.current
+  if (!run) return null
+  return {
+    ...run,
+    cancel: undefined,
+    total: run.models.length,
+    done: run.models.filter((m) => m.status !== 'pending' && m.status !== 'probing').length,
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Reading the route table                                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The effective `providers` dictionary of the llm-pi-ai entry, with the
+ * Loader's own semantics: a written layer that names `providers` replaces the
+ * inherited dictionary outright, exactly as DSH serves it.
+ */
+function readProviders(ctx) {
+  const row = ctx.configEditor.configuration().find((candidate) => candidate.entry.id === PI_AI_ENTRY)
+  if (!row) throw new RemoteError('model-probe/entry-not-found', 'The llm-pi-ai configuration entry was not found')
+  const override = row.override && typeof row.override === 'object' ? row.override : {}
+  const inherited = row.inherited && typeof row.inherited === 'object' ? row.inherited : {}
+  const providers = override.providers && typeof override.providers === 'object' ? override.providers : inherited.providers
+  if (!providers || typeof providers !== 'object') {
+    throw new RemoteError('model-probe/config-unavailable', 'llm-pi-ai has no providers dictionary')
+  }
+  return providers
+}
+
+function effectiveInput(model, profile) {
+  if (Array.isArray(model?.input) && model.input.length) return [...model.input]
+  if (Array.isArray(profile?.defaultInput) && profile.defaultInput.length) return [...profile.defaultInput]
+  return ['text']
+}
+
+/**
+ * List every configured provider route with whether it can be probed.
+ * @param providers - the effective `providers` dictionary.
+ * @returns one entry per route, in configuration order.
+ */
+function listProviders(providers) {
+  return Object.entries(providers).map(([key, profile]) => {
+    const base = { key, displayName: profile?.displayName || key, api: profile?.api ?? '', modelCount: Array.isArray(profile?.models) ? profile.models.length : 0 }
+    if (profile?.apiKeyEnv === undefined) return { ...base, probeable: false, reason: 'missing-credential-ref' }
+    if (profile?.baseURL === undefined) return { ...base, probeable: false, reason: 'missing-base-url' }
+    if (!SUPPORTED_APIS.includes(profile.api)) return { ...base, probeable: false, reason: 'unsupported-api' }
+    if (base.modelCount === 0) return { ...base, probeable: false, reason: 'no-models' }
+    return { ...base, probeable: true, reason: null }
+  })
+}
+
+/** Turn selected routes into probe targets plus skipped rows. */
+function collectTargets(providers, selected) {
+  const targets = []
+  const skipped = []
+  for (const key of selected) {
+    const profile = providers[key]
+    const base = { provider: key, providerName: profile?.displayName || key, api: profile?.api ?? '' }
+    const info = listProviders({ [key]: profile })[0]
+    if (!info.probeable) { skipped.push({ ...base, model: '*', code: info.reason }); continue }
+    for (const model of profile.models) {
+      if (!model || typeof model.id !== 'string') continue
+      targets.push({ provider: key, providerName: base.providerName, api: profile.api, model: model.id, modelName: model.name || model.id, profile, entry: model })
+    }
+  }
+  return { targets, skipped }
+}
+
+/**
+ * Proposed `input` and `reasoningEfforts` for one model, from its probe facts.
+ * The Off ("close thinking") level is deliberately not produced: the user
+ * disabled it. A pre-existing `off` entry in the configuration is not treated
+ * as a difference and is left untouched, so importing never churns the config.
+ */
+export function propose(entry, profile, probe) {
+  const currentInput = effectiveInput(entry, profile)
+  const currentEfforts = entry.reasoningEfforts
+  const input = probe.vision === 'supported' ? ['text', 'image']
+    : probe.vision === 'unsupported' ? ['text'] : currentInput
+  let efforts
+  if (!probe.levelsProbed || probe.validates !== true) {
+    efforts = currentEfforts
+  } else {
+    const supported = probe.levels.filter((level) => level.state === 'supported')
+    if (supported.length === 0) efforts = false
+    else {
+      efforts = {}
+      for (const level of supported) efforts[level.level] = level.wire
+    }
+  }
+  const next = {}
+  if (!same(input, currentInput)) next.input = input
+  // Compare reasoning levels without the `off` key: the user chose not to use
+  // the Off level, so a pre-existing `off` entry is not treated as a diff and
+  // is left in the configuration untouched.
+  const dropOff = (efforts) => {
+    if (!efforts || typeof efforts !== 'object') return efforts
+    const { off: _off, ...rest } = efforts
+    return rest
+  }
+  if (!same(dropOff(efforts), dropOff(currentEfforts))) next.reasoningEfforts = efforts
+  return { current: { input: currentInput, reasoningEfforts: currentEfforts ?? null }, proposed: { input, reasoningEfforts: efforts ?? null }, patch: next, changed: Object.keys(next).length > 0 }
+}
+
+/**
+ * Merge proposed patches into a providers dictionary without mutating it.
+ * @param providers - the current dictionary.
+ * @param byProvider - rows to write, keyed by provider route.
+ * @returns the next dictionary.
+ */
+export function mergePatches(providers, byProvider) {
+  const next = { ...(providers ?? {}) }
+  for (const [key, rows] of byProvider) {
+    const profile = { ...(next[key] ?? {}) }
+    const models = Array.isArray(profile.models) ? profile.models.map((m) => ({ ...m })) : []
+    for (const row of rows) {
+      const model = models.find((m) => m && m.id === row.model)
+      if (!model) continue
+      if (row.patch.input) model.input = row.patch.input
+      if (row.patch.reasoningEfforts !== undefined) model.reasoningEfforts = row.patch.reasoningEfforts
+    }
+    profile.models = models
+    next[key] = profile
+  }
+  return next
+}
+
+function pickLevels(proposed) {
+  if (!proposed || typeof proposed !== 'object') return null
+  return Object.keys(proposed).filter((level) => level !== 'off')
+}
+
+async function pool(items, limit, worker) {
+  let index = 0
+  const run = async () => {
+    while (index < items.length) {
+      const item = items[index++]
+      await worker(item)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
+}
+
+/** The profile's configuration file this plugin writes, when the profile is known. */
+function configFile() {
+  const dir = process.env.DSH_PROFILE_DIR
+  return dir ? join(dir, 'cordis.patch.yml') : null
+}
+
+async function backupProfilePatch() {
+  const dir = process.env.DSH_PROFILE_DIR
+  if (!dir) return null
+  const source = join(dir, 'cordis.patch.yml')
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-')
+  const target = join(dir, `cordis.patch.yml.before-model-probe-${stamp}`)
+  try { await copyFile(source, target); return target } catch { return null }
+}
+
+/* ------------------------------------------------------------------ */
+/* The Remote service                                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Remote endpoint namespace `modelCapabilityProbe`: `status`, `start`, `apply`.
+ */
+export default class ModelCapabilityProbe extends TypertRemoteService {
+  static inject = ['credentials', 'configEditor']
+
+  runs = { current: null }
+
+  constructor(ctx) {
+    super(ctx, SERVICE)
+  }
+
+  /**
+   * The configured provider routes and the current or last run.
+   * @returns `{ providers, run, configPath }`; `run` is null before the first probe.
+   */
+  async status() {
+    return { providers: listProviders(readProviders(this.ctx)), run: snapshot(this.runs), configPath: configFile() }
+  }
+
+  /**
+   * Reveal the profile configuration file in the operating system's file manager.
+   * @returns the file path and whether the reveal was launched.
+   */
+  async reveal() {
+    const file = configFile()
+    if (!file) throw new RemoteError('model-probe/no-profile', 'The profile directory is not known')
+    const select = existsSync(file)
+    const folder = dirname(file)
+    const command = process.platform === 'win32'
+      ? ['explorer.exe', select ? [`/select,${file}`] : [folder]]
+      : process.platform === 'darwin'
+        ? ['open', select ? ['-R', file] : [folder]]
+        : ['xdg-open', [folder]]
+    try {
+      await new Promise((resolve, reject) => {
+        const child = spawn(command[0], command[1], { detached: true, stdio: 'ignore' })
+        child.once('error', reject)
+        child.once('spawn', () => { child.unref(); resolve() })
+      })
+    } catch (error) {
+      throw new RemoteError('model-probe/reveal-failed', String(error?.message ?? error))
+    }
+    return { path: file, opened: true }
+  }
+
+  /**
+   * Probe the models of the selected provider routes; the response returns at
+   * once and the panel follows progress through `status`.
+   * @param providers - route keys to probe; only these are contacted.
+   * @returns the run as it started.
+   */
+  async start(providers) {
+    if (this.runs.current?.state === 'running') {
+      throw new RemoteError('model-probe/running', 'A probe is already running', { id: this.runs.current.id })
+    }
+    const selected = [...new Set(Array.isArray(providers) ? providers.filter((key) => typeof key === 'string') : [])]
+    if (selected.length === 0) throw new RemoteError('model-probe/no-provider', 'Select at least one provider to probe')
+    const dictionary = readProviders(this.ctx)
+    const { targets, skipped } = collectTargets(dictionary, selected)
+    const run = { id: Date.now(), state: 'running', startedAt: new Date().toISOString(), finishedAt: null, notice: null, providers: selected, models: [] }
+    for (const item of skipped) run.models.push({ ...item, status: 'skipped', note: null, detail: '' })
+    for (const target of targets) {
+      run.models.push({
+        provider: target.provider, providerName: target.providerName, api: target.api,
+        model: target.model, modelName: target.modelName, status: 'pending', code: null, detail: '',
+        probe: null, ...propose(target.entry, target.profile, { vision: 'unknown', levelsProbed: false, validates: null }),
+      })
+    }
+    this.runs.current = run
+    if (targets.length === 0) run.state = 'done'
+    else void this.execute(run, targets)
+    return snapshot(this.runs)
+  }
+
+  /** Probe every target of one run with bounded concurrency. */
+  async execute(run, targets) {
+    const controller = new AbortController()
+    run.cancel = () => controller.abort()
+    // Keys are resolved once per provider per run and never stored on the run.
+    const keys = new Map()
+    await pool(targets, CONCURRENCY, async (target) => {
+      const row = run.models.find((m) => m.provider === target.provider && m.model === target.model)
+      if (!row || controller.signal.aborted) { if (row) { row.status = 'skipped'; row.code = 'cancelled' } return }
+      row.status = 'probing'
+      try {
+        if (!keys.has(target.provider)) keys.set(target.provider, (await this.ctx.credentials.resolve(target.profile.apiKeyEnv))?.value)
+        const apiKey = keys.get(target.provider)
+        if (!apiKey) {
+          row.status = 'skipped'; row.code = 'missing-credential'
+          return
+        }
+        const compat = resolveCompat(target.profile.baseURL, { ...target.profile.compat, ...target.entry.compat })
+        const probe = await probeModel({ api: target.api, baseURL: target.profile.baseURL, model: target.model, apiKey, headers: target.profile.headers, compat }, target.entry.reasoningEfforts, controller.signal)
+        row.probe = probe
+        Object.assign(row, propose(target.entry, target.profile, probe))
+        if (!probe.baseline.ok) {
+          row.status = 'failed'; row.code = `baseline-${probe.baseline.code}`; row.detail = probe.baseline.message
+        } else if (controller.signal.aborted) {
+          row.status = 'skipped'; row.code = 'cancelled'
+        } else row.status = 'done'
+      } catch (error) {
+        row.status = 'failed'; row.code = 'internal'; row.detail = String(error?.message ?? error)
+      }
+    })
+    if (run.models.some((m) => m.probe?.validates === false)) run.notice = 'gateway-does-not-validate-effort'
+    run.state = 'done'
+    run.finishedAt = new Date().toISOString()
+  }
+
+  /**
+   * Write the detected capabilities of the run's changed models into the
+   * llm-pi-ai providers dictionary through the normal config-edit path.
+   * @param providers - route keys whose changed models are written.
+   * @param models - when non-empty, only these model ids.
+   * @returns the written models, the backup path and the default-model adjustment, if any.
+   */
+  async apply(providers, models) {
+    const run = this.runs.current
+    if (!run) throw new RemoteError('model-probe/no-run', 'Start a probe first')
+    if (run.state === 'running') throw new RemoteError('model-probe/running', 'The probe is still running', { id: run.id })
+    const routes = Array.isArray(providers) ? providers : []
+    const only = Array.isArray(models) ? models : []
+    const selected = run.models.filter((m) => m.status === 'done' && m.changed && routes.includes(m.provider) && (only.length === 0 || only.includes(m.model)))
+    if (selected.length === 0) throw new RemoteError('model-probe/nothing-to-apply', 'There is nothing to write')
+    const entry = this.ctx.configEditor.entries().find((candidate) => candidate.id === PI_AI_ENTRY)
+    if (!entry) throw new RemoteError('model-probe/entry-not-found', 'The llm-pi-ai configuration entry was not found')
+    const backup = await backupProfilePatch()
+    const byProvider = new Map()
+    for (const row of selected) {
+      if (!byProvider.has(row.provider)) byProvider.set(row.provider, [])
+      byProvider.get(row.provider).push(row)
+    }
+    await this.ctx.configEditor.edit(entry, (current, inherited) => {
+      const layer = current && typeof current === 'object' && current.providers && typeof current.providers === 'object' ? current : inherited
+      return { ...(current ?? {}), providers: mergePatches(layer?.providers, byProvider) }
+    })
+    const applied = selected.map((m) => ({ provider: m.provider, model: m.model }))
+
+    // The default model may have pointed at a level that is no longer offered.
+    let defaultModelAdjusted = null
+    const selector = this.ctx.get('agentDefaultModel')
+    if (selector) {
+      const selection = selector.currentSelection()
+      const row = run.models.find((m) => m.provider === selection.provider && m.model === selection.model)
+      const offered = row && typeof row.proposed?.reasoningEfforts === 'object' ? Object.keys(row.proposed.reasoningEfforts) : null
+      if (offered && selection.reasoningEffort && !offered.includes(selection.reasoningEffort)) {
+        const levels = pickLevels(row.proposed.reasoningEfforts)
+        const next = { ...selection, reasoningEffort: levels.length ? levels[levels.length - 1] : undefined }
+        await selector.saveSelection(next)
+        defaultModelAdjusted = { provider: selection.provider, model: selection.model, from: selection.reasoningEffort, to: next.reasoningEffort ?? null }
+      }
+    }
+    for (const row of selected) { row.changed = false; row.current = row.proposed }
+    return { applied, backup, defaultModelAdjusted }
+  }
+}
+
+for (const method of ['status', 'start', 'apply', 'reveal']) expose(ModelCapabilityProbe, method)

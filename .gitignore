@@ -1,0 +1,6 @@
+# DSH runtime / editor noise
+node_modules/
+*.log
+
+# local probe harness scratch
+.temp-index.js

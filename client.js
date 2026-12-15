@@ -1,0 +1,692 @@
+/**
+ * Browser half: a "Model capability probe" panel at the foot of the Models settings page.
+ *
+ * The Host half is a Remote service; this module mounts its contribution on the
+ * DSH API gateway and calls `ctx.remote.modelCapabilityProbe.*` like every
+ * shipped panel. Plain React from the module table; styles are a
+ * component-local <style> element using only host theme tokens.
+ */
+window.__ModuleLoader__.load({
+  id: '@local/dsh-model-capability-probe',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+    const { useState, useEffect, useRef, useCallback } = React;
+
+    const NS = 'model-capability-probe';
+    const PACKAGE = '@local/dsh-model-capability-probe';
+    const NAMESPACE = 'modelCapabilityProbe';
+    /** pi-ai level names, as the host's reasoning selector spells them. */
+    const LEVEL_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+    const POLL_MS = 1500;
+
+    /**
+     * The Remote contribution: one descriptor per Host method. Inputs carry the
+     * strict marker the gateway requires (the Host validates the values); results
+     * are JSON passed through unchanged.
+     */
+    function descriptor(method, parameters) {
+      return {
+        id: `${PACKAGE}#${NAMESPACE}/${method}`,
+        service: NAMESPACE,
+        namespace: NAMESPACE,
+        method,
+        invocation: { kind: 'direct' },
+        parameters: parameters.map((name) => ({
+          name,
+          wire: name,
+          source: 'json',
+          codec: { mode: 'strict', typeSymbol: `${PACKAGE}#${NAMESPACE}/${method}:${name}`, create: () => { throw new Error('inputs are validated on the Host'); } },
+        })),
+        result: { mode: 'src-json' },
+      };
+    }
+    const CONTRIBUTION = {
+      package: PACKAGE,
+      descriptors: [descriptor('status', []), descriptor('start', ['providers']), descriptor('apply', ['providers', 'models']), descriptor('reveal', [])],
+    };
+
+    const zh = {
+      title: '模型能力检测',
+      description: '向每个模型发送几条极短的请求，识别它是否支持图片输入、网关实际接受哪些思考档位，以及“关闭”是否真的停止思考。每个模型约 10–30 秒，期间可以离开本页，检测会在后台继续。检测完成后，可在表格中勾选要写入的模型（默认全部勾选）。',
+      pick: '选择要检测的提供方（API Key）',
+      pickNone: '请至少勾选一个提供方。',
+      pickAll: '全选',
+      pickClear: '清空',
+      pickReason: {
+        'missing-credential-ref': '未配置 API Key 引用',
+        'missing-base-url': '未配置接口地址',
+        'unsupported-api': '协议暂不支持检测',
+        'no-models': '没有模型列表',
+      },
+      start: '开始检测',
+      startCount: '开始检测（{count}）',
+      restart: '重新检测',
+      restartConfirm: '重新检测会丢弃尚未写入的结果，继续吗？',
+      probing: '检测中 {done}/{total}',
+      applyOne: '导入',
+      applyCount: '导入所选（{count}）',
+      applyTitle: '把检测结果写入勾选的模型（自动导入开启时不可用）',
+      applyConfirm: '将修改 {count} 个模型的配置。写入前会自动备份 cordis.patch.yml；默认模型若指向不再提供的档位，会自动改到可用档位。继续吗？',
+      autoApply: '自动导入',
+      autoApplyTitle: '检测完成后自动导入勾选的模型',
+      idle: '尚未检测。先勾选要检测的提供方，再点击“开始检测”。',
+      noProviders: '没有可检测的提供方：请先在上方添加带 API Key、接口地址和模型列表的提供方。',
+      allGood: '检测结果与当前配置一致，无需写入。',
+      noneSucceeded: '没有模型检测成功，请查看各行原因。',
+      someFailed: '{count} 个模型未能完成检测，其余结果可写入。',
+      gatewayNoValidate: '部分网关不校验思考档位参数（任意值都会被接受），这些模型无法可靠识别档位，将保留现有配置。',
+      gatewayNoValidateShort: '网关不校验档位参数，无法可靠识别，保持现有配置',
+      applied: '已导入 {count} 个模型的配置。',
+      defaultAdjusted: '默认模型 {model} 原来的档位 {from} 不再提供，已改为 {to}。',
+      backup: '写入前的配置已备份到 {path}',
+      backupMissing: '未能自动备份配置文件，请手动备份。',
+      configPathLabel: '配置文件：{path}',
+      openFolder: '打开所在目录',
+      applyFailed: '写入失败：{reason}',
+      loadFailed: '检测服务出错：{reason}',
+      vision: '图片输入',
+      levels: '思考档位',
+      model: '模型',
+      modelsUnit: '个模型',
+      import: '导入',
+      current: '当前',
+      suggested: '建议',
+      yes: '支持',
+      no: '不支持',
+      unknown: '未能确定',
+      unverified: '支持（未验证：网关未报错，但未读到回答）',
+      unread: '不支持（网关接受了图片，但模型没有读到，回答：{answer}）',
+      notProbed: '未检测',
+      levelsNotProbed: '此协议不检测档位',
+      changed: '待写入',
+      unchanged: '与配置一致',
+      failed: '请求失败',
+      skipped: '已跳过',
+      pending: '排队中',
+      probingOne: '检测中',
+      wholeProvider: '（整个提供方）',
+      noLevels: '无可用档位',
+      unset: '未设置（使用默认）',
+      nonReasoning: '非推理模型',
+      textOnly: '仅文本',
+      textAndImage: '文本 + 图片',
+      modelReasoning: '该模型会思考，但不接受档位参数，将不提供档位选择。',
+      legend: '图例：实心 = 可用；删除线 = 网关拒绝；虚线 = 未能确定或保持现有配置。',
+      legendAccepted: '网关接受该档位',
+      legendRejected: '网关拒绝该档位',
+      legendUnknown: '无法确认（虚线 + ?）：网关不校验该档位',
+      codes: {
+        'missing-credential-ref': '提供方未配置 API Key 引用（apiKeyEnv）',
+        'missing-base-url': '提供方未配置接口地址（baseURL）',
+        'unsupported-api': '该协议暂不支持检测',
+        'no-models': '提供方未声明模型列表',
+        'missing-credential': '读取不到 API Key，请先在提供方卡片中填写',
+        'baseline-auth': 'API Key 无效或没有权限',
+        'baseline-not-found': '模型不存在或当前 Key 无权访问',
+        'baseline-rate-limited': '请求过于频繁，稍后重试',
+        'baseline-timeout': '请求超时',
+        'baseline-network': '无法连接接口地址',
+        'baseline-rejected': '请求被网关拒绝',
+        'baseline-server': '网关服务错误',
+        'baseline-unknown': '请求失败',
+        cancelled: '已取消',
+        internal: '检测过程出错',
+      },
+      reasons: {
+        'model-probe/no-run': '请先开始检测',
+        'model-probe/running': '检测尚未完成',
+        'model-probe/no-provider': '请至少勾选一个提供方',
+        'model-probe/nothing-to-apply': '没有需要写入的变更',
+        'model-probe/entry-not-found': '找不到模型配置条目',
+        'model-probe/config-unavailable': '读取不到模型配置',
+        'model-probe/no-profile': '找不到配置文件',
+        'model-probe/reveal-failed': '无法打开所在目录',
+      },
+    };
+    const en = {
+      title: 'Model capability probe',
+      description: 'Sends a few very short requests to each model to learn whether it accepts image input, which thinking levels its gateway really accepts, and whether "off" actually stops thinking. About 10–30 s per model; you may leave this page, the probe continues in the background. After the probe, tick the models to write (all are ticked by default).',
+      pick: 'Providers (API keys) to probe',
+      pickNone: 'Select at least one provider.',
+      pickAll: 'Select all',
+      pickClear: 'Clear',
+      pickReason: {
+        'missing-credential-ref': 'no API key reference',
+        'missing-base-url': 'no base URL',
+        'unsupported-api': 'protocol not probed yet',
+        'no-models': 'no model list',
+      },
+      start: 'Start probe',
+      startCount: 'Start probe ({count})',
+      restart: 'Probe again',
+      restartConfirm: 'Probing again discards results that were not written yet. Continue?',
+      probing: 'Probing {done}/{total}',
+      applyOne: 'Import',
+      applyCount: 'Import selected ({count})',
+      applyTitle: 'Store the detected capabilities on the ticked models (unavailable while auto-import is on)',
+      applyConfirm: 'This changes the configuration of {count} models. cordis.patch.yml is backed up first, and the default model moves off a level that is no longer offered. Continue?',
+      autoApply: 'Auto-import',
+      autoApplyTitle: 'Import the ticked models automatically when the probe finishes',
+      idle: 'Not probed yet. Tick the providers to probe, then choose "Start probe".',
+      noProviders: 'Nothing to probe: add a provider with an API key, a base URL and a model list first.',
+      allGood: 'The detected capabilities already match the configuration.',
+      noneSucceeded: 'No model could be probed; see the reason on each row.',
+      someFailed: '{count} models could not be probed; the remaining results can be written.',
+      gatewayNoValidate: 'Some gateway accepts any thinking-level value, so its levels cannot be detected reliably; those models keep their current configuration.',
+      gatewayNoValidateShort: 'The gateway does not validate level values; the current configuration is kept',
+      applied: 'Imported the configuration of {count} models.',
+      defaultAdjusted: 'The default model {model} no longer offers {from}; switched to {to}.',
+      backup: 'The previous configuration was backed up to {path}',
+      backupMissing: 'The configuration file could not be backed up automatically; back it up yourself.',
+      configPathLabel: 'Config file: {path}',
+      openFolder: 'Open folder',
+      applyFailed: 'Writing failed: {reason}',
+      loadFailed: 'The probe service failed: {reason}',
+      vision: 'Image input',
+      levels: 'Thinking levels',
+      model: 'Model',
+      modelsUnit: 'models',
+      import: 'Import',
+      current: 'Current',
+      suggested: 'Suggested',
+      yes: 'Supported',
+      no: 'Not supported',
+      unknown: 'Undetermined',
+      unverified: 'Supported (unverified: no error, but no answer was read)',
+      unread: 'Not supported (the gateway took the image but the model did not see it; answer: {answer})',
+      notProbed: 'Not probed',
+      levelsNotProbed: 'Levels are not probed on this protocol',
+      changed: 'Pending write',
+      unchanged: 'In sync',
+      failed: 'Request failed',
+      skipped: 'Skipped',
+      pending: 'Queued',
+      probingOne: 'Probing',
+      wholeProvider: '(whole provider)',
+      noLevels: 'No usable level',
+      unset: 'Not set (provider default)',
+      nonReasoning: 'Non-reasoning model',
+      textOnly: 'Text only',
+      textAndImage: 'Text + image',
+      modelReasoning: 'This model thinks but accepts no level parameter; no level selector will be offered.',
+      legend: 'Legend: solid = usable; struck through = rejected by the gateway; dashed = undetermined or kept as configured.',
+      legendAccepted: 'The gateway accepts this level',
+      legendRejected: 'The gateway rejects this level',
+      legendUnknown: 'Undetermined (dashed + ?): the gateway does not validate the level',
+      codes: {
+        'missing-credential-ref': 'The provider has no API key reference (apiKeyEnv)',
+        'missing-base-url': 'The provider has no base URL',
+        'unsupported-api': 'This protocol is not probed yet',
+        'no-models': 'The provider declares no model list',
+        'missing-credential': 'The API key cannot be read; enter it on the provider card first',
+        'baseline-auth': 'The API key is invalid or lacks permission',
+        'baseline-not-found': 'The model does not exist or the key cannot access it',
+        'baseline-rate-limited': 'Rate limited; try again later',
+        'baseline-timeout': 'The request timed out',
+        'baseline-network': 'The endpoint cannot be reached',
+        'baseline-rejected': 'The gateway rejected the request',
+        'baseline-server': 'The gateway reported a server error',
+        'baseline-unknown': 'The request failed',
+        cancelled: 'Cancelled',
+        internal: 'The probe failed',
+      },
+      reasons: {
+        'model-probe/no-run': 'Start a probe first',
+        'model-probe/running': 'The probe is still running',
+        'model-probe/no-provider': 'Select at least one provider',
+        'model-probe/nothing-to-apply': 'There is nothing to write',
+        'model-probe/entry-not-found': 'The model configuration entry was not found',
+        'model-probe/config-unavailable': 'The model configuration cannot be read',
+        'model-probe/no-profile': 'The configuration file was not found',
+        'model-probe/reveal-failed': 'Could not open the folder',
+      },
+    };
+
+    const css = `
+.mcp-root{margin-top:16px;padding:16px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.5}
+.mcp-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:flex-start;justify-content:space-between}
+.mcp-title{font-size:14px;font-weight:600}
+.mcp-desc{margin-top:4px;max-width:72ch;color:var(--dsw-alias-label-secondary)}
+.mcp-pick{margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--dsw-alias-bg-layer-2)}
+.mcp-pick-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;color:var(--dsw-alias-label-secondary);font-size:12px}
+.mcp-pick-list{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px}
+.mcp-pick-item{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
+.mcp-pick-item input{margin:0}
+.mcp-pick-dim{color:var(--dsw-alias-label-secondary)}
+.mcp-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+.mcp-btn{padding:5px 12px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;cursor:pointer}
+.mcp-btn:hover:not(:disabled){border-color:var(--dsw-alias-brand-primary)}
+.mcp-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.mcp-btn:disabled{opacity:.5;cursor:default}
+.mcp-btn-link{border:0;background:none;padding:0;color:var(--dsw-alias-brand-primary);font:inherit;font-size:12px;cursor:pointer}
+.mcp-btn-link:disabled{opacity:.5;cursor:default}
+.mcp-btn-primary{background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-bg-base)}
+.mcp-check{display:inline-flex;gap:6px;align-items:center;color:var(--dsw-alias-label-secondary)}
+.mcp-progress{flex:1;min-width:120px;height:4px;border-radius:2px;background:var(--dsw-alias-bg-layer-2);overflow:hidden}
+.mcp-progress>i{display:block;height:100%;background:var(--dsw-alias-brand-primary);transition:width .3s}
+.mcp-notice{margin-top:10px;padding:8px 10px;border-radius:6px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);word-break:break-word}
+.mcp-notice-warn{color:var(--dsw-alias-state-warn-primary)}
+.mcp-notice-ok{color:var(--dsw-alias-state-success-primary)}
+.mcp-notice-error{color:var(--dsw-alias-state-error-primary)}
+.mcp-path{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px}
+.mcp-path-text{word-break:break-all;font-family:inherit;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.mcp-path-open{padding:2px 10px;font-size:12px}
+.mcp-legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:10px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.mcp-legend-item{display:inline-flex;align-items:center;gap:6px}
+.mcp-scroll{overflow-x:auto}
+.mcp-table{width:100%;margin-top:8px;border-collapse:collapse}
+.mcp-table th,.mcp-table td{padding:8px 8px;border-top:1px solid var(--dsw-alias-border-l1);text-align:left;vertical-align:top}
+.mcp-table th{font-weight:500;color:var(--dsw-alias-label-secondary);font-size:12px}
+.mcp-check-cell{width:1%;white-space:nowrap;vertical-align:middle}
+.mcp-check-cell input{margin:0 0 0 10px;vertical-align:middle}
+.mcp-check-cell .mcp-btn{margin-left:8px}
+.mcp-group-cell{padding:6px 8px;font-weight:600;font-size:12px;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2)}
+.mcp-model{font-weight:600}
+.mcp-sub{color:var(--dsw-alias-label-secondary);font-size:12px;word-break:break-all}
+.mcp-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:flex-start}
+.mcp-levels{display:grid;grid-template-columns:repeat(3,max-content);gap:4px 6px}
+.mcp-chip{padding:1px 8px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2);font-size:12px;white-space:nowrap;line-height:1.5;background:var(--dsw-alias-bg-layer-2)}
+.mcp-on{background:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-bg-base)}
+.mcp-off{color:var(--dsw-alias-label-secondary);text-decoration:line-through;text-decoration-color:var(--dsw-alias-state-error-primary);text-decoration-thickness:1.5px;opacity:.8}
+.mcp-maybe{border-style:dashed;border-color:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-label-secondary)}
+.mcp-yes{color:var(--dsw-alias-state-success-primary)}
+.mcp-no{color:var(--dsw-alias-state-error-primary)}
+.mcp-dim{color:var(--dsw-alias-label-secondary)}
+.mcp-detail{margin-top:4px;font-size:12px;color:var(--dsw-alias-label-secondary);word-break:break-word}
+.mcp-diff{margin-top:4px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.mcp-diff b{font-weight:500;color:var(--dsw-alias-label-primary)}
+.mcp-tag{margin-left:6px;padding:0 6px;border-radius:4px;font-size:11px;font-weight:500;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary)}
+.mcp-tag-changed{background:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-bg-base)}
+.mcp-tag-ok{background:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-bg-base)}
+.mcp-tag-failed{background:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-bg-base)}
+`;
+
+    function interpolate(text, params) {
+      return String(text).replace(/\{(\w+)\}/g, (_, key) => (params && params[key] !== undefined ? String(params[key]) : `{${key}}`));
+    }
+
+    function describeInput(t, input) {
+      const parts = Array.isArray(input) ? input : ['text'];
+      return parts.includes('image') ? t('textAndImage') : t('textOnly');
+    }
+
+    function describeEfforts(t, efforts) {
+      if (efforts === false) return t('nonReasoning');
+      if (!efforts || typeof efforts !== 'object') return t('unset');
+      // The Off level is not offered by this plugin; leave it out of the summary.
+      return Object.keys(efforts).filter((level) => level !== 'off').sort((a, b) => LEVEL_ORDER.indexOf(a) - LEVEL_ORDER.indexOf(b)).join(' / ');
+    }
+
+    function codeText(t, code, fallback) {
+      const text = t(`codes.${code}`);
+      return text && text !== `codes.${code}` ? text : fallback || code;
+    }
+
+    const modelKey = (m) => `${m.provider}/${m.model}`;
+
+    /** Group result rows by their provider route, keeping the run's order. */
+    function groupByProvider(rows) {
+      const groups = new Map();
+      for (const row of rows) {
+        if (!groups.has(row.provider)) groups.set(row.provider, []);
+        groups.get(row.provider).push(row);
+      }
+      return Object.fromEntries(groups);
+    }
+
+    function levelChips(t, row) {
+      const probe = row.probe;
+      // Before a probe there is no information at all: show "not probed".
+      if (!probe) return h('span', { className: 'mcp-dim' }, t('notProbed'));
+      // This protocol was probed but does not offer per-level control.
+      if (!probe.levelsProbed) return h('span', { className: 'mcp-dim' }, t('levelsNotProbed'));
+      // A gateway that accepts any value cannot tell levels apart: show what is configured, dashed.
+      const dashed = probe.validates !== true;
+      const states = {};
+      for (const level of probe.levels) states[level.level] = level.state;
+      const chipOf = (level, state, label, reason) => {
+        const className = state === 'supported' ? 'mcp-chip mcp-on'
+          : state === 'unsupported' ? 'mcp-chip mcp-off'
+            : 'mcp-chip mcp-maybe';
+        // A trailing "?" makes an undetermined level unmistakable.
+        const text = state === 'supported' || state === 'unsupported' ? label : `${label}?`;
+        return h('span', { key: level, className, title: reason }, text);
+      };
+      // The Off ("close thinking") level is not offered; the six levels form a neat 3-by-2 block.
+      const levels = LEVEL_ORDER.filter((level) => level !== 'off').map((level) => {
+        const state = states[level];
+        return chipOf(level, state, level, dashed ? t('gatewayNoValidateShort') : t('unknown'));
+      });
+      return h('div', { className: 'mcp-levels' }, levels);
+    }
+
+    function statusTag(t, row) {
+      switch (row.status) {
+        case 'done': return row.changed ? h('span', { className: 'mcp-tag mcp-tag-changed' }, t('changed')) : h('span', { className: 'mcp-tag mcp-tag-ok' }, t('unchanged'));
+        case 'failed': return h('span', { className: 'mcp-tag mcp-tag-failed' }, t('failed'));
+        case 'skipped': return h('span', { className: 'mcp-tag' }, t('skipped'));
+        case 'probing': return h('span', { className: 'mcp-tag' }, t('probingOne'));
+        default: return h('span', { className: 'mcp-tag' }, t('pending'));
+      }
+    }
+
+    function visionCell(t, row) {
+      if (row.status !== 'done') return h('span', { className: 'mcp-dim' }, '—');
+      const probe = row.probe;
+      if (probe.vision === 'supported') {
+        const label = probe.visionVerified ? t('yes') : t('unverified');
+        return h('span', { className: probe.visionVerified ? 'mcp-yes' : 'mcp-dim' }, label);
+      }
+      if (probe.vision === 'unsupported') {
+        const detail = probe.visionCode === 'unread' ? interpolate(t('unread'), { answer: probe.visionDetail }) : probe.visionDetail;
+        return h('span', { className: 'mcp-no' }, t('no'), detail ? h('div', { className: 'mcp-detail' }, detail) : null);
+      }
+      return h('span', { className: 'mcp-dim' }, t('unknown'), probe.visionDetail ? h('div', { className: 'mcp-detail' }, probe.visionDetail) : null);
+    }
+
+    function ModelRow({ t, row, checked, onToggle, onApply, busy, running, autoApply }) {
+      let detail = null;
+      if (row.status === 'failed' || row.status === 'skipped') {
+        detail = h('div', { className: 'mcp-detail' }, [row.code ? codeText(t, row.code, row.code) : '', row.detail].filter(Boolean).join(' — '));
+      } else if (row.status === 'done' && row.changed && row.proposed.reasoningEfforts === false) {
+        detail = h('div', { className: 'mcp-detail' }, row.probe.baseline && row.probe.baseline.thinking ? t('modelReasoning') : t('nonReasoning'));
+      }
+      const diff = row.status === 'done' && row.changed
+        ? h('div', { className: 'mcp-diff' },
+          h('div', null, h('b', null, `${t('current')}: `), `${t('vision')} ${describeInput(t, row.current.input)} · ${t('levels')} ${describeEfforts(t, row.current.reasoningEfforts)}`),
+          h('div', null, h('b', null, `${t('suggested')}: `), `${t('vision')} ${describeInput(t, row.proposed.input)} · ${t('levels')} ${describeEfforts(t, row.proposed.reasoningEfforts)}`))
+        : null;
+      const whole = row.model === '*';
+      const canImport = row.status === 'done' && row.changed;
+      return h('tr', null,
+        h('td', null,
+          h('div', { className: 'mcp-model' }, whole ? row.providerName || row.provider : row.modelName || row.model, statusTag(t, row)),
+          h('div', { className: 'mcp-sub' }, whole ? t('wholeProvider') : `${row.providerName || row.provider} · ${row.model}`),
+          detail, diff),
+        h('td', null, visionCell(t, row)),
+        h('td', null, whole ? null : levelChips(t, row)),
+        h('td', { className: 'mcp-check-cell' },
+          canImport ? h('button', { type: 'button', className: 'mcp-btn', disabled: busy || running || autoApply, onClick: () => onApply(row) }, t('applyOne')) : null,
+          h('input', {
+            type: 'checkbox',
+            checked: canImport ? checked : false,
+            disabled: busy || running || autoApply || !canImport,
+            title: canImport ? t('applyOne') : t('unchanged'),
+            'aria-label': `${t('applyOne')} ${row.modelName || row.model}`,
+            onChange: (event) => onToggle(event.target.checked),
+          })));
+    }
+
+    function ProviderPicker({ t, providers, selected, onChange, disabled }) {
+      const probeable = providers.filter((p) => p.probeable);
+      const toggle = (key, checked) => {
+        const next = new Set(selected);
+        if (checked) next.add(key); else next.delete(key);
+        onChange(next);
+      };
+      return h('div', { className: 'mcp-pick', role: 'group', 'aria-label': t('pick') },
+        h('div', { className: 'mcp-pick-head' },
+          h('span', null, t('pick')),
+          h('span', null,
+            h('button', { type: 'button', className: 'mcp-btn-link', disabled: disabled || !probeable.length, onClick: () => onChange(new Set(probeable.map((p) => p.key))) }, t('pickAll')),
+            ' · ',
+            h('button', { type: 'button', className: 'mcp-btn-link', disabled: disabled || !selected.size, onClick: () => onChange(new Set()) }, t('pickClear')))),
+        h('div', { className: 'mcp-pick-list' }, providers.map((p) => h('label', { key: p.key, className: `mcp-pick-item${p.probeable ? '' : ' mcp-pick-dim'}` },
+          h('input', { type: 'checkbox', checked: selected.has(p.key), disabled: disabled || !p.probeable, onChange: (event) => toggle(p.key, event.target.checked) }),
+          `${p.displayName || p.key} (${p.modelCount})`,
+          p.probeable ? null : h('span', { className: 'mcp-pick-dim' }, ` — ${codeText(t, p.reason, p.reason)}`)))));
+    }
+
+    function Panel({ t, call }) {
+      const [providers, setProviders] = useState([]);
+      const [selected, setSelected] = useState(new Set());
+      const [run, setRun] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const [autoApply, setAutoApply] = useState(false);
+      const [message, setMessage] = useState(null);
+      const [checked, setChecked] = useState({});
+      const [configPath, setConfigPath] = useState(null);
+      const autoApplied = useRef(null);
+      const touched = useRef(false);
+      const prevRunId = useRef(null);
+      const running = !!(run && run.state === 'running');
+      const models = run ? run.models : [];
+      const changed = models.filter((m) => m.status === 'done' && m.changed);
+      const selectedModels = changed.filter((m) => checked[modelKey(m)] !== false);
+
+      const report = useCallback((kind, text, path) => setMessage({ kind, text, path }), []);
+      const refresh = useCallback(async () => {
+        const response = await call('status');
+        if (!response.ok) throw new Error(response.error.message);
+        setProviders(response.value.providers);
+        if (typeof response.value.configPath === 'string') setConfigPath(response.value.configPath);
+        const nextRun = response.value.run;
+        setRun(nextRun);
+        if (nextRun) {
+          // A new run starts with an empty selection; every changed row of the
+          // current run defaults to checked unless the user unchecked it.
+          if (prevRunId.current !== nextRun.id) {
+            prevRunId.current = nextRun.id;
+            setChecked({});
+          }
+          setChecked((prev) => {
+            let next = prev;
+            for (const m of nextRun.models) {
+              if (m.status === 'done' && m.changed && next[modelKey(m)] === undefined) {
+                if (next === prev) next = { ...prev };
+                next[modelKey(m)] = true;
+              }
+            }
+            return next;
+          });
+        }
+        // Until the user chooses, the selection follows the providers of the last run.
+        if (!touched.current && nextRun) setSelected(new Set(nextRun.providers));
+        setMessage((current) => (current && current.kind === 'load' ? null : current));
+        return nextRun;
+      }, [call]);
+
+      const apply = useCallback(async (row, confirmed) => {
+        let routes;
+        let modelsToWrite;
+        let count;
+        if (row) {
+          routes = [row.provider];
+          modelsToWrite = [row.model];
+          count = 1;
+        } else {
+          if (selectedModels.length === 0) return;
+          routes = [...new Set(selectedModels.map((m) => m.provider))];
+          modelsToWrite = selectedModels.map((m) => m.model);
+          count = selectedModels.length;
+        }
+        if (!confirmed && !window.confirm(interpolate(t('applyConfirm'), { count }))) return;
+        setBusy(true);
+        try {
+          const response = await call('apply', routes, modelsToWrite);
+          if (!response.ok) {
+            const code = response.error.code;
+            const text = t(`reasons.${code}`);
+            report('error', text && text !== `reasons.${code}` ? text : response.error.message);
+          } else {
+            const result = response.value;
+            const lines = [interpolate(t('applied'), { count: result.applied.length })];
+            if (result.defaultModelAdjusted) lines.push(interpolate(t('defaultAdjusted'), { model: result.defaultModelAdjusted.model, from: result.defaultModelAdjusted.from, to: result.defaultModelAdjusted.to || '—' }));
+            if (result.backup) lines.push(interpolate(t('backup'), { path: result.backup }));
+            report(result.backup ? 'ok' : 'warn', lines.join(' ') + (result.backup ? '' : ' ' + t('backupMissing')), result.backup || configPath);
+          }
+          await refresh();
+        } catch (error) {
+          report('error', interpolate(t('applyFailed'), { reason: error.message }));
+        } finally {
+          setBusy(false);
+        }
+      }, [t, report, refresh, call, selectedModels]);
+
+      // Load the provider list and the last run once; poll only while a run is in progress, one loop at a time.
+      useEffect(() => {
+        refresh().catch((error) => report('load', interpolate(t('loadFailed'), { reason: error.message })));
+      }, [refresh, report, t]);
+      useEffect(() => {
+        if (!running) return;
+        let disposed = false;
+        let timer = null;
+        const tick = async () => {
+          let again = true;
+          try {
+            const current = await refresh();
+            again = !!(current && current.state === 'running');
+          } catch (error) {
+            if (!disposed) report('load', interpolate(t('loadFailed'), { reason: error.message }));
+          }
+          // Keep retrying while the run is in progress; a failed poll must not freeze the panel.
+          if (!disposed && again) timer = setTimeout(tick, POLL_MS);
+        };
+        timer = setTimeout(tick, POLL_MS);
+        return () => { disposed = true; if (timer) clearTimeout(timer); };
+      }, [running, refresh, report, t]);
+
+      // "Write automatically": once per finished run, when there is something to write.
+      const runId = run ? run.id : null;
+      const hasChanges = run ? run.models.some((m) => m.status === 'done' && m.changed) : false;
+      useEffect(() => {
+        if (!run || running || !autoApply || autoApplied.current === run.id || !hasChanges) return;
+        autoApplied.current = run.id;
+        void apply(undefined, true);
+      }, [runId, running, autoApply, hasChanges, apply]);
+
+      /** Reveal the profile configuration file in the operating system's file manager. */
+      const revealFolder = async () => {
+        try {
+          const response = await call('reveal');
+          if (!response.ok) {
+            const code = response.error.code;
+            const text = t(`reasons.${code}`);
+            report('error', text && text !== `reasons.${code}` ? text : response.error.message);
+          }
+        } catch (error) {
+          report('error', interpolate(t('loadFailed'), { reason: error.message }));
+        }
+      };
+
+      const start = async () => {
+        const routes = [...selected];
+        if (!routes.length) { report('warn', t('pickNone')); return; }
+        const pending = run && run.models.some((m) => m.status === 'done' && m.changed);
+        if (pending && !window.confirm(t('restartConfirm'))) return;
+        setBusy(true);
+        setMessage(null);
+        try {
+          const response = await call('start', routes);
+          if (!response.ok) {
+            const code = response.error.code;
+            const text = t(`reasons.${code}`);
+            report('error', text && text !== `reasons.${code}` ? text : response.error.message);
+          } else {
+            setRun(response.value);
+            setChecked({});
+          }
+        } catch (error) {
+          report('error', interpolate(t('loadFailed'), { reason: error.message }));
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      const failed = models.filter((m) => m.status === 'failed').length;
+      const progress = run && run.total ? Math.round((run.done / run.total) * 100) : 0;
+      let summary = null;
+      if (run && !running) {
+        if (!models.length) summary = ['warn', t('noProviders')];
+        else if (run.notice === 'gateway-does-not-validate-effort') summary = ['warn', t('gatewayNoValidate')];
+        else if (!models.some((m) => m.status === 'done')) summary = ['warn', t('noneSucceeded')];
+        else if (failed) summary = ['warn', interpolate(t('someFailed'), { count: failed })];
+        else if (!changed.length) summary = ['ok', t('allGood')];
+      }
+      const table = !run ? h('div', { className: 'mcp-notice' }, t('idle'))
+        : !models.length ? null
+          : h('div', { className: 'mcp-scroll' }, h('table', { className: 'mcp-table' },
+            h('thead', null, h('tr', null,
+              h('th', { scope: 'col' }, t('model')), h('th', { scope: 'col' }, t('vision')), h('th', { scope: 'col' }, t('levels')), h('th', { scope: 'col' }, t('import')))),
+            h('tbody', null, Object.entries(groupByProvider(models)).flatMap(([provider, rows]) => [
+              h('tr', { key: `group-${provider}`, className: 'mcp-group' },
+                h('td', { colSpan: 4, className: 'mcp-group-cell' }, `${rows[0].providerName || provider} · ${rows.length} ${t('modelsUnit')}`)),
+              ...rows.map((row, index) => h(ModelRow, {
+                key: `${provider}:${index}`, t, row,
+                checked: checked[modelKey(row)] !== false,
+                onToggle: (value) => setChecked((prev) => ({ ...prev, [modelKey(row)]: value })),
+                onApply: (r) => apply(r, true), busy, running, autoApply,
+              })),
+            ]))),
+            h('div', { className: 'mcp-legend' },
+              h('span', { className: 'mcp-legend-item' }, h('span', { className: 'mcp-chip mcp-on' }, 'high'), t('legendAccepted')),
+              h('span', { className: 'mcp-legend-item' }, h('span', { className: 'mcp-chip mcp-off' }, 'medium'), t('legendRejected')),
+              h('span', { className: 'mcp-legend-item' }, h('span', { className: 'mcp-chip mcp-maybe' }, 'low?'), t('legendUnknown'))));
+      return h('section', { className: 'mcp-root', 'aria-live': 'polite' },
+        h('style', { id: 'mcp-style' }, css),
+        h('div', { className: 'mcp-head' },
+          h('div', null,
+            h('div', { className: 'mcp-title' }, t('title')),
+            h('div', { className: 'mcp-desc' }, t('description')))),
+        h(ProviderPicker, { t, providers, selected, onChange: (next) => { touched.current = true; setSelected(next); }, disabled: busy || running }),
+        h('div', { className: 'mcp-actions' },
+          running ? h('span', { className: 'mcp-dim' }, interpolate(t('probing'), { done: run.done, total: run.total })) : null,
+          running ? h('div', { className: 'mcp-progress', role: 'progressbar', 'aria-valuenow': progress, 'aria-valuemin': 0, 'aria-valuemax': 100 }, h('i', { style: { width: `${progress}%` } })) : null,
+          h('button', { type: 'button', className: `mcp-btn${changed.length ? '' : ' mcp-btn-primary'}`, disabled: busy || running || !selected.size, onClick: start },
+            run ? t('restart') : interpolate(t('startCount'), { count: selected.size })),
+          changed.length ? h('span', { className: 'mcp-pick-dim' },
+            h('button', { type: 'button', className: 'mcp-btn-link', disabled: busy || running, onClick: () => setChecked(Object.fromEntries(changed.map((m) => [modelKey(m), true]))) }, t('pickAll')),
+            ' · ',
+            h('button', { type: 'button', className: 'mcp-btn-link', disabled: busy || running, onClick: () => setChecked({}) }, t('pickClear'))) : null,
+          h('button', { type: 'button', className: 'mcp-btn mcp-btn-primary', disabled: busy || running || !selectedModels.length || autoApply, title: autoApply ? t('autoApplyTitle') : t('applyTitle'), onClick: () => apply() }, interpolate(t('applyCount'), { count: selectedModels.length })),
+          h('label', { className: 'mcp-check', title: t('autoApplyTitle') },
+            h('input', { type: 'checkbox', checked: autoApply, disabled: busy, onChange: (event) => setAutoApply(event.target.checked) }),
+            t('autoApply'))),
+        summary ? h('div', { className: `mcp-notice mcp-notice-${summary[0]}` }, summary[1]) : null,
+        message ? h('div', { className: `mcp-notice mcp-notice-${message.kind}`, role: message.kind === 'load' ? 'alert' : undefined },
+          h('div', null, message.text),
+          message.path ? h('div', { className: 'mcp-path' },
+            h('code', { className: 'mcp-path-text' }, message.path),
+            h('button', { type: 'button', className: 'mcp-btn mcp-path-open', onClick: revealFolder }, t('openFolder'))) : null) : null,
+        table);
+    }
+
+    return {
+      inject: ['slots', 'locale', 'remote', 'typert'],
+      apply(ctx) {
+        ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'model-capability-probe: dictionaries');
+        const t = (key, params) => {
+          const text = ctx.locale.bind(NS)(key);
+          const resolved = typeof text === 'string' && text ? text : key;
+          return params ? interpolate(resolved, params) : resolved;
+        };
+        // Mount the Host service's endpoints on the API gateway. The namespace
+        // `remote.modelCapabilityProbe` is created by our own mount (a plugin
+        // cannot inject a service it provides itself), so it is read with
+        // `ctx.get()` after the mount settles.
+        const mounted = ctx.remote.$mount(CONTRIBUTION);
+        const call = async (method, ...args) => {
+          await mounted;
+          const namespace = ctx.get('remote.modelCapabilityProbe');
+          if (!namespace || typeof namespace[method] !== 'function') {
+            throw new Error(`Remote namespace modelCapabilityProbe/${method} is unavailable`);
+          }
+          return namespace[method](...args);
+        };
+        const Connected = () => {
+          const [, bump] = useState(0);
+          useEffect(() => ctx.locale.subscribe(() => bump((n) => n + 1)), []);
+          return h(Panel, { t, call });
+        };
+        // A page of its own in the Plugins area, beside Installed and Discover.
+        ctx.slots.inject('plugins.tab', () => ctx.slots.register({
+          name: 'plugins.tab',
+          id: 'model-capability-probe',
+          order: 20,
+          label: () => t('title'),
+        }, Connected));
+      },
+    };
+  },
+});

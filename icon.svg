@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">
+  <rect x="6" y="8" width="17" height="17" rx="3" fill="#2f6fd6"/>
+  <rect x="9.5" y="11.5" width="10" height="3" rx="1.5" fill="#ffffff" opacity="0.95"/>
+  <rect x="9.5" y="16" width="7" height="3" rx="1.5" fill="#ffffff" opacity="0.7"/>
+  <rect x="9.5" y="20.5" width="4" height="3" rx="1.5" fill="#ffffff" opacity="0.45"/>
+  <path d="M10 3.5v3M15 3.5v3M20 3.5v3M10 27v3M15 27v3M20 27v3M2.5 12h3M2.5 17h3M2.5 22h3" stroke="#2f6fd6" stroke-width="1.8" stroke-linecap="round"/>
+  <mask id="mcp-lens-cut">
+    <rect width="36" height="36" fill="#fff"/>
+    <circle cx="24" cy="24" r="6.2" fill="#000"/>
+  </mask>
+  <circle cx="24" cy="24" r="7.6" fill="#e8a33d" mask="url(#mcp-lens-cut)"/>
+  <rect x="29.2" y="28.2" width="4.6" height="4.6" rx="1.4" transform="rotate(-45 31.5 30.5)" fill="#e8a33d"/>
+</svg>

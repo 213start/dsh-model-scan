@@ -1,0 +1,26 @@
+{
+  "name": "@local/dsh-model-capability-probe",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Detects image input and accepted thinking levels of every llm-pi-ai model route and writes them into the model configuration.",
+  "type": "module",
+  "engines": { "dsh": "^0.3.0-rc.1" },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["index.js", "probe.js", "client.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "docs", "README.md"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-api-remotes", "@deepseek-ai/dsh-client-ui-settings-models"]
+    }
+  }
+}
