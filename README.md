@@ -5,9 +5,9 @@ writes the answer into the model configuration.
 
 ## What it does
 
-- Lists the provider routes of `@deepseek-ai/dsh-llm-pi-ai` and their models; only
-  the models the user ticks are contacted. Each route's models are shown under
-  that key and grouped separately in the result table.
+- Lists the provider routes of `@deepseek-ai/dsh-llm-pi-ai`; ticking a key shows
+  its models in a separate pane where individual models can be unticked. Only the
+  ticked models are contacted, and the result table groups rows by key.
 - For every ticked model sends a few tiny requests (one short prompt,
   a small output cap, no tools) that mirror what pi-ai sends for that route:
   1. a baseline text turn, to confirm the route works and to see whether the model thinks by default;

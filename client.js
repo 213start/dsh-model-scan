@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
     const PACKAGE = '@local/dsh-model-capability-probe';
     const NAMESPACE = 'modelCapabilityProbe';
     /** Shown beside the title so a stale page is obvious after an upgrade. */
-    const BUILD = 'v0.1.4';
+    const BUILD = 'v0.1.5';
     /** pi-ai level names, as the host's reasoning selector spells them. */
     const LEVEL_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
     const POLL_MS = 1500;
@@ -53,6 +53,9 @@ window.__ModuleLoader__.load({
       description: '向每个模型发送几条极短的请求，识别它是否支持图片输入、网关实际接受哪些思考档位，以及“关闭”是否真的停止思考。每个模型约 10–30 秒，期间可以离开本页，检测会在后台继续。检测完成后，可在表格中勾选要写入的模型（默认全部勾选）。',
       pick: '选择要检测的提供方与模型',
       pickCount: '已选 {count} 个模型',
+      pickKeysTitle: '提供方（API Key）',
+      pickModelsTitle: '检测模型',
+      pickModelsHint: '勾选左侧的提供方后，这里会列出它的模型；取消勾选某个模型即可跳过它。',
       pickNone: '请至少勾选一个要检测的模型。',
       pickAll: '全选',
       pickClear: '清空',
@@ -178,6 +181,9 @@ window.__ModuleLoader__.load({
       description: 'Sends a few very short requests to each model to learn whether it accepts image input, which thinking levels its gateway really accepts, and whether "off" actually stops thinking. About 10–30 s per model; you may leave this page, the probe continues in the background. After the probe, tick the models to write (all are ticked by default).',
       pick: 'Providers and models to probe',
       pickCount: '{count} models selected',
+      pickKeysTitle: 'Providers (API keys)',
+      pickModelsTitle: 'Models to probe',
+      pickModelsHint: 'Tick a provider on the left; its models appear here. Untick a model to skip it.',
       pickNone: 'Select at least one model to probe.',
       pickAll: 'Select all',
       pickClear: 'Clear',
@@ -308,12 +314,20 @@ window.__ModuleLoader__.load({
 .mcp-pick{margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--dsw-alias-bg-layer-2)}
 .mcp-pick-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;color:var(--dsw-alias-label-secondary);font-size:12px}
 .mcp-pick-count{margin-left:8px;color:var(--dsw-alias-label-secondary)}
-.mcp-providers{margin-top:8px;display:flex;flex-direction:column;gap:8px}
+.mcp-pick-body{display:grid;grid-template-columns:minmax(150px,34%) minmax(0,1fr);gap:12px;margin-top:8px;align-items:start}
+.mcp-pick-keys{display:flex;flex-direction:column;gap:6px;min-width:0}
+.mcp-pick-panel{min-width:0;border-left:1px solid var(--dsw-alias-border-l1);padding-left:12px}
+.mcp-pick-panel-title{font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary);margin-bottom:6px}
+.mcp-pick-hint{font-size:12px;color:var(--dsw-alias-label-secondary);line-height:1.5}
 .mcp-provider-head{display:inline-flex;gap:6px;align-items:center;font-size:12px;color:var(--dsw-alias-label-primary);cursor:pointer}
 .mcp-provider-head input{margin:0}
-.mcp-pick-models{display:flex;flex-wrap:wrap;gap:4px 14px;margin:4px 0 0 20px}
-.mcp-pick-model{display:inline-flex;gap:5px;align-items:center;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer}
+.mcp-pick-models{display:flex;flex-direction:column;gap:10px;max-height:240px;overflow:auto}
+.mcp-pick-group{display:flex;flex-direction:column;gap:4px}
+.mcp-pick-group-title{font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary)}
+.mcp-pick-model-list{display:flex;flex-direction:column;gap:4px}
+.mcp-pick-model{display:inline-flex;gap:5px;align-items:flex-start;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer;word-break:break-word}
 .mcp-pick-model input{margin:0}
+@media (max-width:640px){.mcp-pick-body{grid-template-columns:1fr}.mcp-pick-panel{border-left:0;padding-left:0;border-top:1px solid var(--dsw-alias-border-l1);padding-top:8px}}
 .mcp-pick-dim{color:var(--dsw-alias-label-secondary)}
 .mcp-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
 .mcp-btn{padding:5px 12px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;cursor:pointer}
@@ -540,6 +554,9 @@ window.__ModuleLoader__.load({
     function ProviderPicker({ t, providers, selected, onChange, disabled }) {
       const probeable = providers.filter((provider) => provider.probeable);
       const allKeys = probeable.flatMap((provider) => (provider.models || []).map((model) => modelKeyOf(provider.key, model.id)));
+      // Only providers with at least one selected model keep a group in the model list.
+      const active = providers.filter((provider) => provider.probeable
+        && (provider.models || []).some((model) => selected.has(modelKeyOf(provider.key, model.id))));
       const toggleProvider = (provider, checked) => {
         const next = new Set(selected);
         for (const model of provider.models || []) {
@@ -561,35 +578,41 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'mcp-btn-link', disabled: disabled || !allKeys.length, onClick: () => onChange(new Set(allKeys)) }, t('pickAll')),
             ' · ',
             h('button', { type: 'button', className: 'mcp-btn-link', disabled: disabled || !selected.size, onClick: () => onChange(new Set()) }, t('pickClear')))),
-        h('div', { className: 'mcp-providers' }, providers.map((provider) => {
-          const keys = (provider.models || []).map((model) => modelKeyOf(provider.key, model.id));
-          const chosen = keys.filter((key) => selected.has(key)).length;
-          const all = keys.length > 0 && chosen === keys.length;
-          const some = chosen > 0 && !all;
-          return h('div', { key: provider.key, className: 'mcp-provider' },
-            h('label', { className: `mcp-provider-head${provider.probeable ? '' : ' mcp-pick-dim'}` },
-              h('input', {
-                type: 'checkbox',
-                checked: all,
-                disabled: disabled || !provider.probeable || keys.length === 0,
-                ref: (node) => { if (node) node.indeterminate = some; },
-                onChange: (event) => toggleProvider(provider, event.target.checked),
-              }),
-              `${provider.displayName || provider.key} (${provider.modelCount})`,
-              provider.probeable ? null : h('span', { className: 'mcp-pick-dim' }, ` — ${codeText(t, provider.reason, provider.reason)}`)),
-            provider.probeable && keys.length
-              ? h('div', { className: 'mcp-pick-models' }, (provider.models || []).map((model) => h('label', { key: model.id, className: 'mcp-pick-model' },
+        h('div', { className: 'mcp-pick-body' },
+          h('div', { className: 'mcp-pick-keys', role: 'group', 'aria-label': t('pickKeysTitle') },
+            h('div', { className: 'mcp-pick-panel-title' }, t('pickKeysTitle')),
+            providers.map((provider) => {
+              const keys = (provider.models || []).map((model) => modelKeyOf(provider.key, model.id));
+              const chosen = keys.filter((key) => selected.has(key)).length;
+              const all = keys.length > 0 && chosen === keys.length;
+              const some = chosen > 0 && !all;
+              return h('label', { key: provider.key, className: 'mcp-provider-head' + (provider.probeable ? '' : ' mcp-pick-dim') },
                 h('input', {
                   type: 'checkbox',
-                  checked: selected.has(modelKeyOf(provider.key, model.id)),
-                  disabled,
-                  onChange: (event) => toggleModel(provider, model, event.target.checked),
+                  checked: all,
+                  disabled: disabled || !provider.probeable || keys.length === 0,
+                  ref: (node) => { if (node) node.indeterminate = some; },
+                  onChange: (event) => toggleProvider(provider, event.target.checked),
                 }),
-                model.name || model.id)))
-              : null);
-        })));
+                provider.displayName || provider.key,
+                ` (${provider.modelCount})`,
+                provider.probeable ? null : h('span', { className: 'mcp-pick-dim' }, ' — ' + codeText(t, provider.reason, provider.reason)));
+            })),
+          h('div', { className: 'mcp-pick-panel', role: 'group', 'aria-label': t('pickModelsTitle') },
+            h('div', { className: 'mcp-pick-panel-title' }, t('pickModelsTitle')),
+            active.length
+              ? h('div', { className: 'mcp-pick-models' }, active.map((provider) => h('div', { key: provider.key, className: 'mcp-pick-group' },
+                h('div', { className: 'mcp-pick-group-title' }, (provider.displayName || provider.key) + ' · ' + provider.modelCount + ' ' + t('modelsUnit')),
+                h('div', { className: 'mcp-pick-model-list' }, (provider.models || []).map((model) => h('label', { key: model.id, className: 'mcp-pick-model' },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: selected.has(modelKeyOf(provider.key, model.id)),
+                    disabled,
+                    onChange: (event) => toggleModel(provider, model, event.target.checked),
+                  }),
+                  model.name || model.id))))) )
+              : h('div', { className: 'mcp-pick-hint' }, probeable.length ? t('pickModelsHint') : t('noProviders')))));
     }
-
     function Panel({ t, call }) {
       const [providers, setProviders] = useState([]);
       const [selected, setSelected] = useState(new Set());

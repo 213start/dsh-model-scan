@@ -5,7 +5,7 @@ The top of the panel always shows this profile's `cordis.patch.yml` path and an 
 
 ## Use
 
-1. Tick the providers (API keys) to probe, or tick only some of a provider's models (each provider lists its models directly). Only ticked models are contacted; the others are neither read nor changed. The result table groups rows by provider, so each key's models stay together, in configuration order.
+1. The left column, "Providers (API keys)", lists each key and its model count; ticking a key selects all of its models. The right column, "Models to probe", then lists that key's models in real time; untick a model there to skip it, and the key's checkbox turns indeterminate. Only ticked models are contacted; the others are neither read nor changed. The result table groups rows by provider, so each key's models stay together, in configuration order.
 2. Choose "Start probe". The plugin sends a few very short requests to each ticked model and learns:
    - whether image input works. A gateway that takes the image while the model does not see it counts as unsupported;
    - which thinking levels the gateway really accepts (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`);
