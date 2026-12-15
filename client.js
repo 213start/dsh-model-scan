@@ -43,7 +43,7 @@ window.__ModuleLoader__.load({
     }
     const CONTRIBUTION = {
       package: PACKAGE,
-      descriptors: [descriptor('status', []), descriptor('start', ['providers']), descriptor('apply', ['providers', 'models']), descriptor('reveal', [])],
+      descriptors: [descriptor('status', []), descriptor('start', ['providers']), descriptor('apply', ['providers', 'models']), descriptor('reveal', []), descriptor('reset', [])],
     };
 
     const zh = {
@@ -83,6 +83,8 @@ window.__ModuleLoader__.load({
       backupMissing: '未能自动备份配置文件，请手动备份。',
       configPathLabel: '配置文件：{path}',
       openFolder: '打开所在目录',
+      clearResults: '清空结果',
+      clearConfirm: '清空后页面回到「尚未检测」，已导入的模型配置不受影响。继续吗？',
       applyFailed: '写入失败：{reason}',
       loadFailed: '检测服务出错：{reason}',
       vision: '图片输入',
@@ -181,6 +183,8 @@ window.__ModuleLoader__.load({
       backupMissing: 'The configuration file could not be backed up automatically; back it up yourself.',
       configPathLabel: 'Config file: {path}',
       openFolder: 'Open folder',
+      clearResults: 'Clear results',
+      clearConfirm: 'Clearing returns the page to "not probed"; imported model configuration is not affected. Continue?',
       applyFailed: 'Writing failed: {reason}',
       loadFailed: 'The probe service failed: {reason}',
       vision: 'Image input',
@@ -570,6 +574,29 @@ window.__ModuleLoader__.load({
         }
       };
 
+      /** Forget the last run so the page returns to its "not probed" state. */
+      const clearResults = async () => {
+        if (!window.confirm(t('clearConfirm'))) return;
+        setBusy(true);
+        try {
+          const response = await call('reset');
+          if (!response.ok) {
+            const code = response.error.code;
+            const text = t(`reasons.${code}`);
+            report('error', text && text !== `reasons.${code}` ? text : response.error.message);
+          } else {
+            setRun(null);
+            setChecked({});
+            setMessage(null);
+          }
+          await refresh();
+        } catch (error) {
+          report('error', interpolate(t('loadFailed'), { reason: error.message }));
+        } finally {
+          setBusy(false);
+        }
+      };
+
       const start = async () => {
         const routes = [...selected];
         if (!routes.length) { report('warn', t('pickNone')); return; }
@@ -635,6 +662,7 @@ window.__ModuleLoader__.load({
           running ? h('div', { className: 'mcp-progress', role: 'progressbar', 'aria-valuenow': progress, 'aria-valuemin': 0, 'aria-valuemax': 100 }, h('i', { style: { width: `${progress}%` } })) : null,
           h('button', { type: 'button', className: `mcp-btn${changed.length ? '' : ' mcp-btn-primary'}`, disabled: busy || running || !selected.size, onClick: start },
             run ? t('restart') : interpolate(t('startCount'), { count: selected.size })),
+          h('button', { type: 'button', className: 'mcp-btn', disabled: busy || running || !run, onClick: clearResults }, t('clearResults')),
           changed.length ? h('span', { className: 'mcp-pick-dim' },
             h('button', { type: 'button', className: 'mcp-btn-link', disabled: busy || running, onClick: () => setChecked(Object.fromEntries(changed.map((m) => [modelKey(m), true]))) }, t('pickAll')),
             ' · ',
@@ -649,6 +677,11 @@ window.__ModuleLoader__.load({
           message.path ? h('div', { className: 'mcp-path' },
             h('code', { className: 'mcp-path-text' }, message.path),
             h('button', { type: 'button', className: 'mcp-btn mcp-path-open', onClick: revealFolder }, t('openFolder'))) : null) : null,
+        // The configuration file this plugin writes is always reachable, whether
+        // or not an import just ran.
+        configPath ? h('div', { className: 'mcp-path' },
+          h('code', { className: 'mcp-path-text' }, interpolate(t('configPathLabel'), { path: configPath })),
+          h('button', { type: 'button', className: 'mcp-btn mcp-path-open', onClick: revealFolder }, t('openFolder'))) : null,
         table);
     }
 

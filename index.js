@@ -10,7 +10,7 @@
  * config editor so the reasoning selector only offers levels the gateway accepts.
  */
 import { copyFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
@@ -242,6 +242,39 @@ function configFile() {
   return dir ? join(dir, 'cordis.patch.yml') : null
 }
 
+/** Where the last probe run is persisted, so the page shows it after a restart too. */
+function runFile() {
+  const dir = process.env.DSH_PROFILE_DIR
+  return dir ? join(dir, '.model-probe-last-run.json') : null
+}
+
+/** Load the persisted run; a run that was interrupted mid-probe is finished. */
+function loadLastRun() {
+  const file = runFile()
+  if (!file) return null
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.models)) return null
+    if (parsed.state === 'running') {
+      parsed.state = 'done'
+      parsed.finishedAt ??= new Date().toISOString()
+    }
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+/** Persist one run (the `cancel` handle is a live function and never stored). */
+function saveLastRun(run) {
+  const file = runFile()
+  if (!file || !run) return
+  try {
+    const { cancel: _cancel, ...rest } = run
+    writeFileSync(file, JSON.stringify(rest), 'utf8')
+  } catch { /* best effort */ }
+}
+
 async function backupProfilePatch() {
   const dir = process.env.DSH_PROFILE_DIR
   if (!dir) return null
@@ -265,6 +298,9 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
 
   constructor(ctx) {
     super(ctx, SERVICE)
+    // A previous run survives a host restart, so the page shows the same table
+    // it showed before instead of randomly appearing empty.
+    this.runs.current = loadLastRun()
   }
 
   /**
@@ -299,6 +335,18 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
       throw new RemoteError('model-probe/reveal-failed', String(error?.message ?? error))
     }
     return { path: file, opened: true }
+  }
+
+  /**
+   * Forget the last run (in memory and on disk); the page returns to the
+   * "not probed" state.
+   * @returns `{ cleared: true }`.
+   */
+  async reset() {
+    const file = runFile()
+    if (file) { try { unlinkSync(file) } catch { /* already absent */ } }
+    this.runs.current = null
+    return { cleared: true }
   }
 
   /**
@@ -363,6 +411,7 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
     if (run.models.some((m) => m.probe?.validates === false)) run.notice = 'gateway-does-not-validate-effort'
     run.state = 'done'
     run.finishedAt = new Date().toISOString()
+    saveLastRun(run)
   }
 
   /**
@@ -409,8 +458,9 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
       }
     }
     for (const row of selected) { row.changed = false; row.current = row.proposed }
+    saveLastRun(run)
     return { applied, backup, defaultModelAdjusted }
   }
 }
 
-for (const method of ['status', 'start', 'apply', 'reveal']) expose(ModelCapabilityProbe, method)
+for (const method of ['status', 'start', 'apply', 'reveal', 'reset']) expose(ModelCapabilityProbe, method)
