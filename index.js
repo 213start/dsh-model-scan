@@ -135,7 +135,12 @@ function effectiveInput(model, profile) {
  */
 function listProviders(providers) {
   return Object.entries(providers).map(([key, profile]) => {
-    const base = { key, displayName: profile?.displayName || key, api: profile?.api ?? '', modelCount: Array.isArray(profile?.models) ? profile.models.length : 0 }
+    const models = Array.isArray(profile?.models)
+      ? profile.models
+        .filter((model) => model && typeof model.id === 'string')
+        .map((model) => ({ id: model.id, name: model.name || model.id }))
+      : []
+    const base = { key, displayName: profile?.displayName || key, api: profile?.api ?? '', modelCount: models.length, models }
     if (profile?.apiKeyEnv === undefined) return { ...base, probeable: false, reason: 'missing-credential-ref' }
     if (profile?.baseURL === undefined) return { ...base, probeable: false, reason: 'missing-base-url' }
     if (!SUPPORTED_APIS.includes(profile.api)) return { ...base, probeable: false, reason: 'unsupported-api' }
@@ -144,18 +149,56 @@ function listProviders(providers) {
   })
 }
 
-/** Turn selected routes into probe targets plus skipped rows. */
-function collectTargets(providers, selected) {
+/**
+ * Normalize a route selection into `{ provider, models }` entries.
+ * A plain route key (the older call shape) means every model of that route;
+ * `models: null` keeps that meaning after normalization.
+ */
+function normalizeSelection(input) {
+  const merged = new Map()
+  for (const item of Array.isArray(input) ? input : []) {
+    if (typeof item === 'string') {
+      if (item) merged.set(item, null)
+      continue
+    }
+    if (!item || typeof item !== 'object' || typeof item.provider !== 'string' || !item.provider) continue
+    if (!Array.isArray(item.models)) { merged.set(item.provider, null); continue }
+    if (merged.get(item.provider) === null) continue
+    const models = new Set(merged.get(item.provider) ?? [])
+    for (const id of item.models) if (typeof id === 'string' && id) models.add(id)
+    if (models.size === 0) continue
+    merged.set(item.provider, models)
+  }
+  const selection = []
+  for (const [provider, models] of merged) {
+    if (models === null) { selection.push({ provider, models: null }); continue }
+    selection.push({ provider, models: [...models] })
+  }
+  return selection
+}
+
+/** Turn a normalized selection into probe targets plus skipped rows. */
+function collectTargets(providers, selection) {
   const targets = []
   const skipped = []
-  for (const key of selected) {
+  for (const item of selection) {
+    const key = item.provider
     const profile = providers[key]
     const base = { provider: key, providerName: profile?.displayName || key, api: profile?.api ?? '' }
     const info = listProviders({ [key]: profile })[0]
     if (!info.probeable) { skipped.push({ ...base, model: '*', code: info.reason }); continue }
+    const wanted = Array.isArray(item.models) ? new Set(item.models) : null
+    if (wanted && wanted.size === 0) continue
     for (const model of profile.models) {
       if (!model || typeof model.id !== 'string') continue
+      if (wanted && !wanted.has(model.id)) continue
       targets.push({ provider: key, providerName: base.providerName, api: profile.api, model: model.id, modelName: model.name || model.id, profile, entry: model })
+    }
+    if (wanted) {
+      const present = new Set(profile.models.filter((model) => model && typeof model.id === 'string').map((model) => model.id))
+      for (const id of wanted) {
+        if (!present.has(id)) skipped.push({ ...base, model: id, modelName: id, code: 'model-not-found' })
+      }
     }
   }
   return { targets, skipped }
@@ -399,7 +442,8 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
 
   /**
    * The configured provider routes and the current or last run.
-   * @returns `{ providers, run, configPath }`; `run` is null before the first probe.
+   * @returns `{ providers, providersError, run, configPath }`; each provider
+   *   carries its models so the page can select single models.
    */
   async status() {
     // A broken llm-pi-ai entry must not hide the panel (or the configuration
@@ -513,20 +557,26 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
   }
 
   /**
-   * Probe the models of the selected provider routes; the response returns at
-   * once and the panel follows progress through `status`.
-   * @param providers - route keys to probe; only these are contacted.
+   * Probe the selected models of the selected provider routes; the response
+   * returns at once and the panel follows progress through `status`.
+   * @param selection - `{ provider, models }` entries (a plain route key means
+   *   every model of that route); only the named models are contacted.
    * @returns the run as it started.
    */
-  async start(providers) {
+  async start(selection) {
     if (this.runs.current?.state === 'running') {
       throw new RemoteError('model-probe/running', 'A probe is already running', { id: this.runs.current.id })
     }
-    const selected = [...new Set(Array.isArray(providers) ? providers.filter((key) => typeof key === 'string') : [])]
-    if (selected.length === 0) throw new RemoteError('model-probe/no-provider', 'Select at least one provider to probe')
+    const normalized = normalizeSelection(selection)
+    if (normalized.length === 0) throw new RemoteError('model-probe/no-provider', 'Select at least one model to probe')
     const dictionary = readProviders(this.ctx)
-    const { targets, skipped } = collectTargets(dictionary, selected)
-    const run = { id: Date.now(), state: 'running', cancelling: false, startedAt: new Date().toISOString(), finishedAt: null, notice: null, providers: selected, models: [] }
+    const { targets, skipped } = collectTargets(dictionary, normalized)
+    const run = {
+      id: Date.now(), state: 'running', cancelling: false, startedAt: new Date().toISOString(), finishedAt: null, notice: null,
+      providers: [...new Set(normalized.map((item) => item.provider))],
+      selection: normalized,
+      models: [],
+    }
     for (const item of skipped) run.models.push({ ...item, status: 'skipped', note: null, detail: '' })
     for (const target of targets) {
       run.models.push({

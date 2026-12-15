@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
     const PACKAGE = '@local/dsh-model-capability-probe';
     const NAMESPACE = 'modelCapabilityProbe';
     /** Shown beside the title so a stale page is obvious after an upgrade. */
-    const BUILD = 'v0.1.3';
+    const BUILD = 'v0.1.4';
     /** pi-ai level names, as the host's reasoning selector spells them. */
     const LEVEL_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
     const POLL_MS = 1500;
@@ -45,14 +45,15 @@ window.__ModuleLoader__.load({
     }
     const CONTRIBUTION = {
       package: PACKAGE,
-      descriptors: [descriptor('status', []), descriptor('start', ['providers']), descriptor('cancel', []), descriptor('apply', ['providers', 'models']), descriptor('backups', []), descriptor('cleanupBackups', ['names']), descriptor('reveal', []), descriptor('reset', [])],
+      descriptors: [descriptor('status', []), descriptor('start', ['selection']), descriptor('cancel', []), descriptor('apply', ['providers', 'models']), descriptor('backups', []), descriptor('cleanupBackups', ['names']), descriptor('reveal', []), descriptor('reset', [])],
     };
 
     const zh = {
       title: '模型能力检测',
       description: '向每个模型发送几条极短的请求，识别它是否支持图片输入、网关实际接受哪些思考档位，以及“关闭”是否真的停止思考。每个模型约 10–30 秒，期间可以离开本页，检测会在后台继续。检测完成后，可在表格中勾选要写入的模型（默认全部勾选）。',
-      pick: '选择要检测的提供方（API Key）',
-      pickNone: '请至少勾选一个提供方。',
+      pick: '选择要检测的提供方与模型',
+      pickCount: '已选 {count} 个模型',
+      pickNone: '请至少勾选一个要检测的模型。',
       pickAll: '全选',
       pickClear: '清空',
       pickReason: {
@@ -62,7 +63,7 @@ window.__ModuleLoader__.load({
         'no-models': '没有模型列表',
       },
       start: '开始检测',
-      startCount: '开始检测（{count}）',
+      startCount: '开始检测（{count} 个模型）',
       restart: '重新检测',
       stop: '停止检测',
       stopping: '正在停止…',
@@ -147,6 +148,7 @@ window.__ModuleLoader__.load({
         'missing-base-url': '提供方未配置接口地址（baseURL）',
         'unsupported-api': '该协议暂不支持检测',
         'no-models': '提供方未声明模型列表',
+        'model-not-found': '配置里没有这个模型',
         'missing-credential': '读取不到 API Key，请先在提供方卡片中填写',
         'baseline-auth': 'API Key 无效或没有权限',
         'baseline-not-found': '模型不存在或当前 Key 无权访问',
@@ -162,7 +164,7 @@ window.__ModuleLoader__.load({
       reasons: {
         'model-probe/no-run': '请先开始检测',
         'model-probe/running': '检测尚未完成',
-        'model-probe/no-provider': '请至少勾选一个提供方',
+        'model-probe/no-provider': '请至少勾选一个要检测的模型',
         'model-probe/nothing-to-apply': '没有需要写入的变更',
         'model-probe/entry-not-found': '找不到模型配置条目',
         'model-probe/config-unavailable': '读取不到模型配置',
@@ -174,8 +176,9 @@ window.__ModuleLoader__.load({
     const en = {
       title: 'Model capability probe',
       description: 'Sends a few very short requests to each model to learn whether it accepts image input, which thinking levels its gateway really accepts, and whether "off" actually stops thinking. About 10–30 s per model; you may leave this page, the probe continues in the background. After the probe, tick the models to write (all are ticked by default).',
-      pick: 'Providers (API keys) to probe',
-      pickNone: 'Select at least one provider.',
+      pick: 'Providers and models to probe',
+      pickCount: '{count} models selected',
+      pickNone: 'Select at least one model to probe.',
       pickAll: 'Select all',
       pickClear: 'Clear',
       pickReason: {
@@ -185,7 +188,7 @@ window.__ModuleLoader__.load({
         'no-models': 'no model list',
       },
       start: 'Start probe',
-      startCount: 'Start probe ({count})',
+      startCount: 'Start probe ({count} models)',
       restart: 'Probe again',
       stop: 'Stop probe',
       stopping: 'Stopping…',
@@ -270,6 +273,7 @@ window.__ModuleLoader__.load({
         'missing-base-url': 'The provider has no base URL',
         'unsupported-api': 'This protocol is not probed yet',
         'no-models': 'The provider declares no model list',
+        'model-not-found': 'This model is not in the provider configuration',
         'missing-credential': 'The API key cannot be read; enter it on the provider card first',
         'baseline-auth': 'The API key is invalid or lacks permission',
         'baseline-not-found': 'The model does not exist or the key cannot access it',
@@ -285,7 +289,7 @@ window.__ModuleLoader__.load({
       reasons: {
         'model-probe/no-run': 'Start a probe first',
         'model-probe/running': 'The probe is still running',
-        'model-probe/no-provider': 'Select at least one provider',
+        'model-probe/no-provider': 'Select at least one model',
         'model-probe/nothing-to-apply': 'There is nothing to write',
         'model-probe/entry-not-found': 'The model configuration entry was not found',
         'model-probe/config-unavailable': 'The model configuration cannot be read',
@@ -303,9 +307,13 @@ window.__ModuleLoader__.load({
 .mcp-desc{margin-top:4px;max-width:72ch;color:var(--dsw-alias-label-secondary)}
 .mcp-pick{margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--dsw-alias-bg-layer-2)}
 .mcp-pick-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;color:var(--dsw-alias-label-secondary);font-size:12px}
-.mcp-pick-list{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px}
-.mcp-pick-item{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
-.mcp-pick-item input{margin:0}
+.mcp-pick-count{margin-left:8px;color:var(--dsw-alias-label-secondary)}
+.mcp-providers{margin-top:8px;display:flex;flex-direction:column;gap:8px}
+.mcp-provider-head{display:inline-flex;gap:6px;align-items:center;font-size:12px;color:var(--dsw-alias-label-primary);cursor:pointer}
+.mcp-provider-head input{margin:0}
+.mcp-pick-models{display:flex;flex-wrap:wrap;gap:4px 14px;margin:4px 0 0 20px}
+.mcp-pick-model{display:inline-flex;gap:5px;align-items:center;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer}
+.mcp-pick-model input{margin:0}
 .mcp-pick-dim{color:var(--dsw-alias-label-secondary)}
 .mcp-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
 .mcp-btn{padding:5px 12px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;cursor:pointer}
@@ -404,6 +412,33 @@ window.__ModuleLoader__.load({
     }
 
     const modelKey = (m) => `${m.provider}/${m.model}`;
+    /** Selection key for one model of one provider route (model ids may contain slashes). */
+    const modelKeyOf = (provider, model) => `${provider}\u0000${model}`;
+    const splitModelKey = (key) => {
+      const index = key.indexOf('\u0000');
+      return index < 0 ? [key, ''] : [key.slice(0, index), key.slice(index + 1)];
+    };
+
+    /** Preselect the models of the last run, falling back to route-wide selection for older runs. */
+    function selectionFromRun(run, providers) {
+      const keys = new Set();
+      if (Array.isArray(run.selection)) {
+        const byKey = new Map((providers || []).map((provider) => [provider.key, provider]));
+        for (const item of run.selection) {
+          const provider = byKey.get(item.provider);
+          if (!provider) continue;
+          const models = Array.isArray(item.models) ? item.models : (provider.models || []).map((model) => model.id);
+          for (const model of models) keys.add(modelKeyOf(item.provider, model));
+        }
+        return keys;
+      }
+      const routes = Array.isArray(run.providers) ? run.providers : [];
+      for (const provider of providers || []) {
+        if (!routes.includes(provider.key)) continue;
+        for (const model of provider.models || []) keys.add(modelKeyOf(provider.key, model.id));
+      }
+      return keys;
+    }
 
     /** Group result rows by their provider route, keeping the run's order. */
     function groupByProvider(rows) {
@@ -500,23 +535,56 @@ window.__ModuleLoader__.load({
     }
 
     function ProviderPicker({ t, providers, selected, onChange, disabled }) {
-      const probeable = providers.filter((p) => p.probeable);
-      const toggle = (key, checked) => {
+      const probeable = providers.filter((provider) => provider.probeable);
+      const allKeys = probeable.flatMap((provider) => (provider.models || []).map((model) => modelKeyOf(provider.key, model.id)));
+      const toggleProvider = (provider, checked) => {
         const next = new Set(selected);
+        for (const model of provider.models || []) {
+          const key = modelKeyOf(provider.key, model.id);
+          if (checked) next.add(key); else next.delete(key);
+        }
+        onChange(next);
+      };
+      const toggleModel = (provider, model, checked) => {
+        const next = new Set(selected);
+        const key = modelKeyOf(provider.key, model.id);
         if (checked) next.add(key); else next.delete(key);
         onChange(next);
       };
       return h('div', { className: 'mcp-pick', role: 'group', 'aria-label': t('pick') },
         h('div', { className: 'mcp-pick-head' },
-          h('span', null, t('pick')),
+          h('span', null, t('pick'), h('span', { className: 'mcp-pick-count' }, interpolate(t('pickCount'), { count: selected.size }))),
           h('span', null,
-            h('button', { type: 'button', className: 'mcp-btn-link', disabled: disabled || !probeable.length, onClick: () => onChange(new Set(probeable.map((p) => p.key))) }, t('pickAll')),
+            h('button', { type: 'button', className: 'mcp-btn-link', disabled: disabled || !allKeys.length, onClick: () => onChange(new Set(allKeys)) }, t('pickAll')),
             ' · ',
             h('button', { type: 'button', className: 'mcp-btn-link', disabled: disabled || !selected.size, onClick: () => onChange(new Set()) }, t('pickClear')))),
-        h('div', { className: 'mcp-pick-list' }, providers.map((p) => h('label', { key: p.key, className: `mcp-pick-item${p.probeable ? '' : ' mcp-pick-dim'}` },
-          h('input', { type: 'checkbox', checked: selected.has(p.key), disabled: disabled || !p.probeable, onChange: (event) => toggle(p.key, event.target.checked) }),
-          `${p.displayName || p.key} (${p.modelCount})`,
-          p.probeable ? null : h('span', { className: 'mcp-pick-dim' }, ` — ${codeText(t, p.reason, p.reason)}`)))));
+        h('div', { className: 'mcp-providers' }, providers.map((provider) => {
+          const keys = (provider.models || []).map((model) => modelKeyOf(provider.key, model.id));
+          const chosen = keys.filter((key) => selected.has(key)).length;
+          const all = keys.length > 0 && chosen === keys.length;
+          const some = chosen > 0 && !all;
+          return h('div', { key: provider.key, className: 'mcp-provider' },
+            h('label', { className: `mcp-provider-head${provider.probeable ? '' : ' mcp-pick-dim'}` },
+              h('input', {
+                type: 'checkbox',
+                checked: all,
+                disabled: disabled || !provider.probeable || keys.length === 0,
+                ref: (node) => { if (node) node.indeterminate = some; },
+                onChange: (event) => toggleProvider(provider, event.target.checked),
+              }),
+              `${provider.displayName || provider.key} (${provider.modelCount})`,
+              provider.probeable ? null : h('span', { className: 'mcp-pick-dim' }, ` — ${codeText(t, provider.reason, provider.reason)}`)),
+            provider.probeable && keys.length
+              ? h('div', { className: 'mcp-pick-models' }, (provider.models || []).map((model) => h('label', { key: model.id, className: 'mcp-pick-model' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: selected.has(modelKeyOf(provider.key, model.id)),
+                  disabled,
+                  onChange: (event) => toggleModel(provider, model, event.target.checked),
+                }),
+                model.name || model.id)))
+              : null);
+        })));
     }
 
     function Panel({ t, call }) {
@@ -588,7 +656,7 @@ window.__ModuleLoader__.load({
           });
         }
         // Until the user chooses, the selection follows the providers of the last run.
-        if (!touched.current && nextRun) setSelected(new Set(nextRun.providers));
+        if (!touched.current && nextRun) setSelected(selectionFromRun(nextRun, response.value.providers));
         setMessage((current) => (current && current.kind === 'load' ? null : current));
         return nextRun;
       }, [call]);
@@ -714,14 +782,20 @@ window.__ModuleLoader__.load({
       };
 
       const start = async () => {
-        const routes = [...selected];
-        if (!routes.length) { report('warn', t('pickNone')); return; }
+        if (!selected.size) { report('warn', t('pickNone')); return; }
+        const byProvider = new Map();
+        for (const key of selected) {
+          const [provider, model] = splitModelKey(key);
+          if (!byProvider.has(provider)) byProvider.set(provider, []);
+          byProvider.get(provider).push(model);
+        }
+        const selection = [...byProvider].map(([provider, models]) => ({ provider, models }));
         const pending = run && run.models.some((m) => m.status === 'done' && m.changed);
         if (pending && !window.confirm(t('restartConfirm'))) return;
         setBusy(true);
         setMessage(null);
         try {
-          const response = await call('start', routes);
+          const response = await call('start', selection);
           if (!response.ok) {
             const code = response.error.code;
             const text = t(`reasons.${code}`);
@@ -832,12 +906,19 @@ window.__ModuleLoader__.load({
         else if (failed) summary = ['warn', interpolate(t('someFailed'), { count: failed })];
         else if (!changed.length) summary = ['ok', t('allGood')];
       }
+      // Rows are grouped by route; the groups follow the configuration order so
+      // each key’s models stay together however the selection was made.
+      const routeOrder = (key) => {
+        const index = providers.findIndex((provider) => provider.key === key);
+        return index < 0 ? Number.MAX_SAFE_INTEGER : index;
+      };
+      const groups = Object.entries(groupByProvider(models)).sort((left, right) => routeOrder(left[0]) - routeOrder(right[0]));
       const table = !run ? h('div', { className: 'mcp-notice' }, t('idle'))
         : !models.length ? null
           : h('div', { className: 'mcp-scroll' }, h('table', { className: 'mcp-table' },
             h('thead', null, h('tr', null,
               h('th', { scope: 'col' }, t('model')), h('th', { scope: 'col' }, t('vision')), h('th', { scope: 'col' }, t('levels')), h('th', { scope: 'col' }, t('import')))),
-            h('tbody', null, Object.entries(groupByProvider(models)).flatMap(([provider, rows]) => [
+            h('tbody', null, groups.flatMap(([provider, rows]) => [
               h('tr', { key: `group-${provider}`, className: 'mcp-group' },
                 h('td', { colSpan: 4, className: 'mcp-group-cell' }, `${rows[0].providerName || provider} · ${rows.length} ${t('modelsUnit')}`)),
               ...rows.map((row, index) => h(ModelRow, {
