@@ -1,5 +1,7 @@
 # dsh-model-scan
 
+English | [中文](README.zh.md)
+
 A DSH plugin that scans the models behind your `llm-pi-ai` provider routes and
 writes their real capabilities — image input and accepted thinking levels — into
 the DSH model configuration.
