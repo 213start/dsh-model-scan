@@ -10,10 +10,10 @@
  * config editor so the reasoning selector only offers levels the gateway accepts.
  */
 import { copyFile } from 'node:fs/promises'
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { probeModel, resolveCompat, SUPPORTED_APIS } from './probe.js'
 
@@ -316,7 +316,63 @@ async function backupProfilePatch(ctx) {
   const source = join(dir, 'cordis.patch.yml')
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-')
   const target = join(dir, `cordis.patch.yml.before-model-probe-${stamp}`)
-  try { await copyFile(source, target); return target } catch { return null }
+  try {
+    await copyFile(source, target)
+    // Windows' copy keeps the source modification time; stamp the backup with
+    // its own creation time so the newest backup is unambiguous.
+    const now = new Date()
+    utimesSync(target, now, now)
+    return target
+  } catch { return null }
+}
+
+/**
+ * Every config backup beside the profile patch: files named
+ * `cordis.patch.yml.before-*`. The live patch is never part of this list, and
+ * the strict name shape keeps cleanup pinned to the profile directory.
+ */
+const BACKUP_NAME = /^cordis\.patch\.yml\.before-[A-Za-z0-9._-]{1,160}$/
+
+/**
+ * When a backup was taken, preferring the stamp in its name over the file time:
+ * a copy can carry the source configuration's modification time, and older
+ * backups were written that way.
+ */
+function backupCreated(name, mtime) {
+  const full = /-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/.exec(name)
+  if (full) {
+    // This plugin stamps UTC (`toISOString`), so the name is an exact instant.
+    const date = new Date(Date.UTC(Number(full[1]), Number(full[2]) - 1, Number(full[3]), Number(full[4]), Number(full[5]), Number(full[6])))
+    if (!Number.isNaN(date.getTime())) return date.toISOString()
+  }
+  const day = /-(\d{4})(\d{2})(\d{2})$/.exec(name)
+  if (day) {
+    // Other tools stamp a local calendar day only.
+    const date = new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3]))
+    if (!Number.isNaN(date.getTime())) return date.toISOString()
+  }
+  return mtime
+}
+
+/** List the profile's config backups, newest first. */
+function backupItems(ctx) {
+  const file = configFile(ctx)
+  const dir = file ? dirname(file) : null
+  if (!dir) return { dir: null, live: null, items: [] }
+  const items = []
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!BACKUP_NAME.test(name)) continue
+      try {
+        const stats = statSync(join(dir, name))
+        if (!stats.isFile()) continue
+        const mtime = new Date(stats.mtimeMs).toISOString()
+        items.push({ name, size: stats.size, mtime, created: backupCreated(name, mtime) })
+      } catch { /* vanished or unreadable */ }
+    }
+  } catch { /* profile directory unreadable */ }
+  items.sort((left, right) => right.created.localeCompare(left.created) || right.mtime.localeCompare(left.mtime) || right.name.localeCompare(left.name))
+  return { dir, live: file ? basename(file) : null, items }
 }
 
 /* ------------------------------------------------------------------ */
@@ -397,6 +453,63 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
     if (file) { try { unlinkSync(file) } catch { /* already absent */ } }
     this.runs.current = null
     return { cleared: true }
+  }
+
+  /**
+   * The profile's configuration backups, newest first, so the page can show
+   * exactly what a cleanup would remove.
+   * @returns the profile directory, the live patch name, and every backup.
+   */
+  async backups() {
+    const { dir, items } = backupItems(this.ctx)
+    return {
+      dir,
+      configPath: configFile(this.ctx),
+      items,
+      total: items.length,
+      totalBytes: items.reduce((sum, item) => sum + item.size, 0),
+    }
+  }
+
+  /**
+   * Delete named configuration backups of this profile. Only names matching
+   * `cordis.patch.yml.before-*` that resolve directly inside the profile
+   * directory are removed; the live patch is never touched.
+   * @param names - backup file names as listed by {@link backups}.
+   * @returns the deleted names and the refused ones with a reason.
+   */
+  async cleanupBackups(names) {
+    const requested = [...new Set(Array.isArray(names) ? names.filter((name) => typeof name === 'string') : [])]
+    if (requested.length === 0) {
+      throw new RemoteError('model-probe/no-backup-selection', 'Select at least one backup to delete')
+    }
+    const file = configFile(this.ctx)
+    if (!file) throw new RemoteError('model-probe/no-profile', 'The profile directory is not known')
+    const dir = dirname(file)
+    const live = basename(file)
+    const deleted = []
+    const failed = []
+    for (const name of requested) {
+      // Only the backup name shape reaches the file system; anything else is
+      // refused instead of being resolved against the profile directory.
+      if (name === live || !BACKUP_NAME.test(name)) {
+        failed.push({ name, reason: 'not-a-backup' })
+        continue
+      }
+      const target = join(dir, name)
+      if (dirname(target) !== dir) {
+        failed.push({ name, reason: 'not-a-backup' })
+        continue
+      }
+      try {
+        if (!statSync(target).isFile()) throw new Error('not a file')
+        unlinkSync(target)
+        deleted.push(name)
+      } catch (error) {
+        failed.push({ name, reason: String(error?.message ?? error) })
+      }
+    }
+    return { deleted, failed }
   }
 
   /**
@@ -556,4 +669,4 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
   }
 }
 
-for (const method of ['status', 'start', 'cancel', 'apply', 'reveal', 'reset']) expose(ModelCapabilityProbe, method)
+for (const method of ['status', 'start', 'cancel', 'apply', 'reveal', 'reset', 'backups', 'cleanupBackups']) expose(ModelCapabilityProbe, method)

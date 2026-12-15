@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-model-capability-probe",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "Detects image input and accepted thinking levels of every llm-pi-ai model route and writes them into the model configuration.",
   "type": "module",

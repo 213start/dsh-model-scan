@@ -19,6 +19,14 @@ The top of the panel always shows this profile's `cordis.patch.yml` path and an 
 
 The probe runs in the background, about 10–30 s per model; you may leave the page.
 
+## Clean up backups
+
+The "Config backups" row at the top of the panel lists every `cordis.patch.yml.before-*` backup in the profile directory (name, size, time). Choose "Clean up…" to:
+
+1. tick the backups to delete; the newest one is unticked by default and kept as a rollback point;
+2. choose "Delete selected" to open a confirmation block that repeats every file name, size and time; the live `cordis.patch.yml` is never listed or deleted;
+3. choose "Delete" to remove them, or "Cancel" to change nothing.
+
 ## Notes
 
 - Each model costs at most 13 requests and a few tokens on the selected API key.

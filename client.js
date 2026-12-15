@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
     const PACKAGE = '@local/dsh-model-capability-probe';
     const NAMESPACE = 'modelCapabilityProbe';
     /** Shown beside the title so a stale page is obvious after an upgrade. */
-    const BUILD = 'v0.1.2';
+    const BUILD = 'v0.1.3';
     /** pi-ai level names, as the host's reasoning selector spells them. */
     const LEVEL_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
     const POLL_MS = 1500;
@@ -45,7 +45,7 @@ window.__ModuleLoader__.load({
     }
     const CONTRIBUTION = {
       package: PACKAGE,
-      descriptors: [descriptor('status', []), descriptor('start', ['providers']), descriptor('cancel', []), descriptor('apply', ['providers', 'models']), descriptor('reveal', []), descriptor('reset', [])],
+      descriptors: [descriptor('status', []), descriptor('start', ['providers']), descriptor('cancel', []), descriptor('apply', ['providers', 'models']), descriptor('backups', []), descriptor('cleanupBackups', ['names']), descriptor('reveal', []), descriptor('reset', [])],
     };
 
     const zh = {
@@ -93,6 +93,22 @@ window.__ModuleLoader__.load({
       openFolder: '打开所在目录',
       clearResults: '清空结果',
       clearConfirm: '清空后页面回到「尚未检测」，已导入的模型配置不受影响。继续吗？',
+      backupTitle: '配置备份：{count} 个 · 共 {size}',
+      backupLoading: '配置备份：读取中…',
+      backupUnavailable: '配置备份：不可用',
+      backupNone: '没有可清理的备份。',
+      backupNewest: '最新（回滚点）',
+      backupManage: '清理备份…',
+      backupHide: '收起',
+      backupPickOne: '请先勾选要删除的备份。',
+      backupDelete: '删除所选（{count}）',
+      backupConfirmTitle: '确认删除以下 {count} 个备份？删除后无法恢复。',
+      backupConfirmHint: '当前生效的 cordis.patch.yml 不在列表中，不会被删除。',
+      backupConfirmDelete: '确认删除',
+      backupCancel: '取消',
+      backupDeleted: '已删除 {count} 个备份。',
+      backupFailed: '{count} 个备份未能删除：{detail}',
+      backupKeepHint: '最新的备份默认保留，可作为回滚点；勾选它也会出现在确认列表中。',
       applyFailed: '写入失败：{reason}',
       loadFailed: '检测服务出错：{reason}',
       vision: '图片输入',
@@ -152,6 +168,7 @@ window.__ModuleLoader__.load({
         'model-probe/config-unavailable': '读取不到模型配置',
         'model-probe/no-profile': '找不到配置文件',
         'model-probe/reveal-failed': '无法打开所在目录',
+        'model-probe/no-backup-selection': '请至少选择一个要删除的备份',
       },
     };
     const en = {
@@ -199,6 +216,22 @@ window.__ModuleLoader__.load({
       openFolder: 'Open folder',
       clearResults: 'Clear results',
       clearConfirm: 'Clearing returns the page to "not probed"; imported model configuration is not affected. Continue?',
+      backupTitle: 'Config backups: {count} · {size} total',
+      backupLoading: 'Config backups: loading…',
+      backupUnavailable: 'Config backups: unavailable',
+      backupNone: 'No backups to clean up.',
+      backupNewest: 'Newest (rollback point)',
+      backupManage: 'Clean up…',
+      backupHide: 'Hide',
+      backupPickOne: 'Select at least one backup first.',
+      backupDelete: 'Delete selected ({count})',
+      backupConfirmTitle: 'Delete these {count} backups? This cannot be undone.',
+      backupConfirmHint: 'The live cordis.patch.yml is not in this list and is never deleted.',
+      backupConfirmDelete: 'Delete',
+      backupCancel: 'Cancel',
+      backupDeleted: 'Deleted {count} backups.',
+      backupFailed: '{count} backups could not be deleted: {detail}',
+      backupKeepHint: 'The newest backup is kept by default as a rollback point; ticking it also lists it in the confirmation.',
       applyFailed: 'Writing failed: {reason}',
       loadFailed: 'The probe service failed: {reason}',
       vision: 'Image input',
@@ -258,6 +291,7 @@ window.__ModuleLoader__.load({
         'model-probe/config-unavailable': 'The model configuration cannot be read',
         'model-probe/no-profile': 'The configuration file was not found',
         'model-probe/reveal-failed': 'Could not open the folder',
+        'model-probe/no-backup-selection': 'Select at least one backup to delete',
       },
     };
 
@@ -293,6 +327,14 @@ window.__ModuleLoader__.load({
 .mcp-path{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px}
 .mcp-path-text{word-break:break-all;font-family:inherit;font-size:12px;color:var(--dsw-alias-label-secondary)}
 .mcp-path-open{padding:2px 10px;font-size:12px}
+.mcp-backups{margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--dsw-alias-bg-layer-2)}
+.mcp-backup-head{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;justify-content:space-between;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.mcp-backup-list{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:220px;overflow:auto}
+.mcp-backup-item{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;cursor:pointer}
+.mcp-backup-item input{margin:0}
+.mcp-backup-name{word-break:break-all;font-size:12px;font-family:inherit}
+.mcp-backup-confirm-list{margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto}
+.mcp-backup-confirm-list li{font-size:12px;word-break:break-all}
 .mcp-legend{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:10px;font-size:12px;color:var(--dsw-alias-label-secondary)}
 .mcp-legend-item{display:inline-flex;align-items:center;gap:6px}
 .mcp-scroll{overflow-x:auto}
@@ -325,6 +367,18 @@ window.__ModuleLoader__.load({
 
     function interpolate(text, params) {
       return String(text).replace(/\{(\w+)\}/g, (_, key) => (params && params[key] !== undefined ? String(params[key]) : `{${key}}`));
+    }
+
+    function formatBytes(size) {
+      if (typeof size !== 'number' || !Number.isFinite(size) || size < 0) return '—';
+      if (size < 1024) return `${size} B`;
+      if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+      return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+    }
+
+    function formatTime(iso) {
+      const date = new Date(iso);
+      return Number.isNaN(date.getTime()) ? String(iso) : date.toLocaleString();
     }
 
     function describeInput(t, input) {
@@ -477,6 +531,12 @@ window.__ModuleLoader__.load({
       const [configChecked, setConfigChecked] = useState(false);
       const [stopRequested, setStopRequested] = useState(false);
       const [providersError, setProvidersError] = useState(null);
+      const [backups, setBackups] = useState(null);
+      const [backupError, setBackupError] = useState(false);
+      const [backupOpen, setBackupOpen] = useState(false);
+      const [backupSelection, setBackupSelection] = useState(new Set());
+      const [backupConfirm, setBackupConfirm] = useState(null);
+      const [backupBusy, setBackupBusy] = useState(false);
       const autoApplied = useRef(null);
       const touched = useRef(false);
       const prevRunId = useRef(null);
@@ -533,6 +593,16 @@ window.__ModuleLoader__.load({
         return nextRun;
       }, [call]);
 
+      /** Load the configuration backups; the newest one stays out of the default selection. */
+      const refreshBackups = useCallback(async (selectDefault) => {
+        const response = await call('backups');
+        if (!response.ok) throw new Error(response.error.message);
+        setBackups(response.value);
+        setBackupError(false);
+        if (selectDefault) setBackupSelection(new Set(response.value.items.slice(1).map((item) => item.name)));
+        return response.value;
+      }, [call]);
+
       const apply = useCallback(async (row, confirmed) => {
         let routes;
         let modelsToWrite;
@@ -563,17 +633,21 @@ window.__ModuleLoader__.load({
             report(result.backup ? 'ok' : 'warn', lines.join(' ') + (result.backup ? '' : ' ' + t('backupMissing')), result.backup || configPath);
           }
           await refresh();
+          // A successful import writes a fresh backup; show it in the cleanup list.
+          await refreshBackups(false).catch(() => {});
         } catch (error) {
           report('error', interpolate(t('applyFailed'), { reason: error.message }));
         } finally {
           setBusy(false);
         }
-      }, [t, report, refresh, call, selectedModels]);
+      }, [t, report, refresh, refreshBackups, call, selectedModels]);
 
       // Load the provider list and the last run once; poll only while a run is in progress, one loop at a time.
       useEffect(() => {
         refresh().catch((error) => report('load', interpolate(t('loadFailed'), { reason: error.message })));
-      }, [refresh, report, t]);
+        // Backups are independent of a probe: load them once for the cleanup list.
+        refreshBackups(true).catch(() => setBackupError(true));
+      }, [refresh, refreshBackups, report, t]);
       useEffect(() => {
         if (!running) return;
         let disposed = false;
@@ -685,8 +759,69 @@ window.__ModuleLoader__.load({
         }
       };
 
+      /** Toggle one backup in the cleanup selection. */
+      const toggleBackup = (name, checked) => {
+        setBackupSelection((prev) => {
+          const next = new Set(prev);
+          if (checked) next.add(name); else next.delete(name);
+          return next;
+        });
+      };
+
+      /** Open or close the backup list, reloading it each time it opens. */
+      const openBackups = async () => {
+        const next = !backupOpen;
+        setBackupOpen(next);
+        setBackupConfirm(null);
+        if (!next) return;
+        try {
+          await refreshBackups(backupSelection.size === 0);
+        } catch (error) {
+          setBackupError(true);
+          report('error', interpolate(t('loadFailed'), { reason: error.message }));
+        }
+      };
+
+      /** Ask for confirmation with the exact file names before deleting anything. */
+      const askCleanup = () => {
+        if (!backups) return;
+        const names = backups.items.filter((item) => backupSelection.has(item.name)).map((item) => item.name);
+        if (!names.length) { report('warn', t('backupPickOne')); return; }
+        setBackupConfirm(names);
+      };
+
+      const runCleanup = async () => {
+        const names = backupConfirm;
+        if (!names || !names.length) return;
+        setBackupBusy(true);
+        try {
+          const response = await call('cleanupBackups', names);
+          if (!response.ok) {
+            report('error', reasonText(t, response.error.code, response.error.message));
+          } else {
+            const { deleted, failed: refused } = response.value;
+            setBackupConfirm(null);
+            await refreshBackups(true).catch(() => {});
+            if (refused.length) {
+              report('warn', interpolate(t('backupFailed'), {
+                count: refused.length,
+                detail: refused.map((item) => item.name).join('、'),
+              }));
+            } else {
+              report('ok', interpolate(t('backupDeleted'), { count: deleted.length }));
+            }
+          }
+        } catch (error) {
+          report('error', interpolate(t('loadFailed'), { reason: error.message }));
+        } finally {
+          setBackupBusy(false);
+        }
+      };
+
       const failed = models.filter((m) => m.status === 'failed').length;
       const cancelledCount = models.filter((m) => m.status === 'cancelled').length;
+      const backupItems = backups ? backups.items : [];
+      const selectedBackupCount = backupSelection.size;
       const progress = run && run.total ? Math.round((run.done / run.total) * 100) : 0;
       let summary = null;
       if (run && !running) {
@@ -716,6 +851,48 @@ window.__ModuleLoader__.load({
               h('span', { className: 'mcp-legend-item' }, h('span', { className: 'mcp-chip mcp-on' }, 'high'), t('legendAccepted')),
               h('span', { className: 'mcp-legend-item' }, h('span', { className: 'mcp-chip mcp-off' }, 'medium'), t('legendRejected')),
               h('span', { className: 'mcp-legend-item' }, h('span', { className: 'mcp-chip mcp-maybe' }, 'low?'), t('legendUnknown'))));
+      // Cleanup never guesses: the list shows every candidate, and deletion only
+      // follows a confirmation block that repeats the exact file names.
+      const backupSection = h('div', { className: 'mcp-backups' },
+        h('div', { className: 'mcp-backup-head' },
+          h('span', null, backups
+            ? interpolate(t('backupTitle'), { count: backups.total, size: formatBytes(backups.totalBytes) })
+            : t(backupError ? 'backupUnavailable' : 'backupLoading')),
+          h('button', { type: 'button', className: 'mcp-btn-link', disabled: backupBusy || backupError, onClick: openBackups },
+            backupOpen ? t('backupHide') : t('backupManage'))),
+        backupOpen && backups
+          ? (backupConfirm
+            ? h('div', { className: 'mcp-notice mcp-notice-warn mcp-backup-confirm' },
+              h('div', null, interpolate(t('backupConfirmTitle'), { count: backupConfirm.length })),
+              h('ul', { className: 'mcp-backup-confirm-list' }, backupItems
+                .filter((item) => backupConfirm.includes(item.name))
+                .map((item) => h('li', { key: item.name },
+                  h('code', { className: 'mcp-backup-name' }, item.name),
+                  h('span', { className: 'mcp-pick-dim' }, ` · ${formatBytes(item.size)} · ${formatTime(item.created || item.mtime)}`)))),
+              h('div', { className: 'mcp-actions' },
+                h('button', { type: 'button', className: 'mcp-btn mcp-btn-stop', disabled: backupBusy, onClick: runCleanup }, t('backupConfirmDelete')),
+                h('button', { type: 'button', className: 'mcp-btn', disabled: backupBusy, onClick: () => setBackupConfirm(null) }, t('backupCancel'))),
+              h('div', { className: 'mcp-detail' }, t('backupConfirmHint')))
+            : backupItems.length === 0
+              ? h('div', { className: 'mcp-detail' }, t('backupNone'))
+              : h('div', null,
+                h('div', { className: 'mcp-backup-list' }, backupItems.map((item, index) => h('label', { key: item.name, className: 'mcp-backup-item' },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: backupSelection.has(item.name),
+                    disabled: backupBusy,
+                    onChange: (event) => toggleBackup(item.name, event.target.checked),
+                  }),
+                  h('code', { className: 'mcp-backup-name' }, item.name),
+                  h('span', { className: 'mcp-pick-dim' }, ` · ${formatBytes(item.size)} · ${formatTime(item.created || item.mtime)}`),
+                  index === 0 ? h('span', { className: 'mcp-tag' }, t('backupNewest')) : null))),
+                h('div', { className: 'mcp-actions' },
+                  h('button', { type: 'button', className: 'mcp-btn-link', disabled: backupBusy, onClick: () => setBackupSelection(new Set(backupItems.map((item) => item.name))) }, t('pickAll')),
+                  ' · ',
+                  h('button', { type: 'button', className: 'mcp-btn-link', disabled: backupBusy || !selectedBackupCount, onClick: () => setBackupSelection(new Set()) }, t('pickClear')),
+                  h('button', { type: 'button', className: 'mcp-btn mcp-btn-stop', disabled: backupBusy || !selectedBackupCount, onClick: askCleanup }, interpolate(t('backupDelete'), { count: selectedBackupCount }))),
+                h('div', { className: 'mcp-detail' }, t('backupKeepHint'))))
+          : null);
       return h('section', { className: 'mcp-root', 'aria-live': 'polite' },
         h('style', { id: 'mcp-style' }, css),
         h('div', { className: 'mcp-head' },
@@ -729,6 +906,7 @@ window.__ModuleLoader__.load({
                 ? interpolate(t('configPathLabel'), { path: configPath })
                 : t(configChecked ? 'configPathUnknown' : 'configPathLoading')),
               configPath ? h('button', { type: 'button', className: 'mcp-btn mcp-path-open', onClick: revealFolder }, t('openFolder')) : null))),
+        backupSection,
         providersError ? h('div', { className: 'mcp-notice mcp-notice-warn' },
           reasonText(t, providersError.code, providersError.message)) : null,
         h(ProviderPicker, { t, providers, selected, onChange: (next) => { touched.current = true; setSelected(next); }, disabled: busy || running }),

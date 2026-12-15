@@ -20,6 +20,10 @@ writes the answer into the model configuration.
 - Can be stopped mid-probe: finished models keep their results, in-flight requests
   are aborted, and queued models are marked cancelled (cancelled models are never
   written).
+- Lists the profile's `cordis.patch.yml.before-*` configuration backups and deletes
+  the ones you tick, after a confirmation that repeats every file name. The newest
+  backup stays selected-out by default as a rollback point, and the live
+  `cordis.patch.yml` is never offered or touched.
 - **Write configuration** stores `input` and `reasoningEfforts` on each changed model
   through the config editor, backs up `cordis.patch.yml` first, and moves the default
   model off a level that is no longer offered.
@@ -33,7 +37,7 @@ agent session with `plugin_manager` `install_bundle` and the absolute directory 
 
 | File | Role |
 |---|---|
-| `index.js` | Host half: the `modelCapabilityProbe` Remote service (`status`, `start`, `cancel`, `apply`, `reveal`, `reset`) |
+| `index.js` | Host half: the `modelCapabilityProbe` Remote service (`status`, `start`, `cancel`, `apply`, `reveal`, `reset`, `backups`, `cleanupBackups`) |
 | `probe.js` | Wire-level probes for the four pi-ai protocol families |
 | `client.js` | Browser half: mounts the Remote contribution and renders the settings panel |
 | `locale/*.json`, `docs/`, `icon.svg` | Plugin Manager display metadata and detail documents |
