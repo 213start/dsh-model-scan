@@ -27,7 +27,7 @@
 ## 安装
 
 - **从插件索引安装：** 打开 **插件 › 发现**，安装索引中列出的版本（索引条目指向某个 Git commit）。
-- **直接从 Git 安装：** 在 **插件 › 添加插件** 中填写 `git+https://<host>/<owner>/<repo>.git#<40 位十六进制 commit>`；如果插件位于子目录，请追加 `&path:/<目录>`。同一安装规格也可用于 `plugin_manager` 的 `install_bundle`。
+- **直接从 Git 安装：** 在 **插件 › 添加插件** 中填写 `git+https://github.com/213start/dsh-model-scan.git#<40 位十六进制 commit>`；如果插件位于子目录，请追加 `&path:/<目录>`。同一安装规格也可用于 `plugin_manager` 的 `install_bundle`。
 - **本地开发：** 在 **插件 › 添加插件** 中选择本目录，或使用 `plugin_manager` 以链接方式安装该目录。
 
 ## 使用
@@ -84,7 +84,7 @@ Host 端通过 `profileContext` 服务（`{ dir, patchPath }`）获取 profile �
           "publishTimestamp": 0,
           "source": {
             "type": "git",
-            "url": "https://github.com/<owner>/<repo>",
+            "url": "https://github.com/213start/dsh-model-scan",
             "commit": "<40-hex-commit>"
           },
           "engines": { "dsh": "^0.3.0-rc.1" }
@@ -98,7 +98,7 @@ Host 端通过 `profileContext` 服务（`{ dir, patchPath }`）获取 profile �
 把 `publishTimestamp` 改为实际提交时间；若插件位于子目录，请在 `source` 中添加 `"path": "<目录>"`。DSH 源码仓库中还提供了参考生成器：准备一个只包含仓库 URL（`https://…`）的文本文件，然后运行
 `pnpm --filter @deepseek-ai/dsh-plugin-market-generator start --input plugins.txt --output site/index.json --title "Model tools"`。
 
-最后，在公开仓库地址确定后，将 `repository`、`homepage` 和展示用的 `author` 补充到 `package.json`。`package.json` 中不要设置 `"private": true`，否则索引生成器会跳过该包。
+`package.json` 已指向公开仓库；请勿设置 `"private": true`，否则索引生成器会跳过该包。
 
 ## 许可证
 

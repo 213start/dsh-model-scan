@@ -43,7 +43,7 @@ the DSH model configuration.
 - **From a plugin index:** open **Plugins › Discover** and install the listed
   version (the index entry points at a Git commit).
 - **From Git directly:** **Plugins › Add plugin** with the Git spec
-  `git+https://<host>/<owner>/<repo>.git#<40-hex-commit>`; append
+  `git+https://github.com/213start/dsh-model-scan.git#<40-hex-commit>`; append
   `&path:/<directory>` when this package lives in a subdirectory. The same spec
   works with `plugin_manager` `install_bundle`.
 - **Local development:** **Plugins › Add plugin** and choose this directory, or
@@ -121,7 +121,7 @@ index URL under **Discover › Add index source**:
           "publishTimestamp": 0,
           "source": {
             "type": "git",
-            "url": "https://github.com/<owner>/<repo>",
+            "url": "https://github.com/213start/dsh-model-scan",
             "commit": "<40-hex-commit>"
           },
           "engines": { "dsh": "^0.3.0-rc.1" }
@@ -138,9 +138,8 @@ ships a reference generator; give it a text file containing the repository URL
 (`https://…`) and run
 `pnpm --filter @deepseek-ai/dsh-plugin-market-generator start --input plugins.txt --output site/index.json --title "Model tools"`.
 
-Finally, fill `repository`, `homepage` and the display `author` in
-`package.json` once the public repository URL is settled. The manifest must not
-set `"private": true`, or the generator skips the package.
+`package.json` already points at the public repository. Never set
+`"private": true`, or the generator skips the package.
 
 ## License
 

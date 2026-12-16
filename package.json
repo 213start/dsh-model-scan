@@ -4,7 +4,15 @@
   "description": "Scans the models of your llm-pi-ai provider routes and writes the real image-input support and accepted thinking levels into the DSH model configuration.",
   "type": "module",
   "license": "MIT",
-  "author": "kwf",
+  "author": "kwf (https://github.com/213start)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/213start/dsh-model-scan.git"
+  },
+  "homepage": "https://github.com/213start/dsh-model-scan#readme",
+  "bugs": {
+    "url": "https://github.com/213start/dsh-model-scan/issues"
+  },
   "engines": {
     "dsh": "^0.3.0-rc.1",
     "node": ">=20"
