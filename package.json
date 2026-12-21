@@ -1,7 +1,7 @@
 {
   "name": "dsh-model-scan",
-  "version": "0.1.8",
-  "description": "Scans the models of your llm-pi-ai provider routes and writes the real image-input support and accepted thinking levels into the DSH model configuration.",
+  "version": "0.1.9",
+  "description": "Scans the models of your llm-pi-ai provider routes and writes the real image-input support, accepted thinking levels, and the provider-declared context window and output cap into the DSH model configuration.",
   "type": "module",
   "license": "MIT",
   "author": "kwf (https://github.com/213start)",

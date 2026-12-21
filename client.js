@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
     const PACKAGE = 'dsh-model-scan';
     const NAMESPACE = 'modelCapabilityProbe';
     /** Shown beside the title so a stale page is obvious after an upgrade. */
-    const BUILD = 'v0.1.8';
+    const BUILD = 'v0.1.9';
     /** pi-ai level names, as the host's reasoning selector spells them. */
     const LEVEL_ORDER = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
     const POLL_MS = 1500;
@@ -121,6 +121,13 @@ window.__ModuleLoader__.load({
       loadFailed: '检测服务出错：{reason}',
       vision: '图片输入',
       levels: '思考档位',
+      capacityContext: '上下文窗口',
+      capacityOutput: '最大输出',
+      capacityContextTitle: '提供商模型列表声明的上下文窗口；? 表示未读取或未提供',
+      capacityOutputTitle: '提供商模型列表声明的最大输出；? 表示未读取或未提供',
+      capacityNotListed: '提供商未列出该模型',
+      capacityNoValue: '提供商未提供容量信息',
+      capacityFailed: '读取失败：{reason}',
       model: '模型',
       modelsUnit: '个模型',
       import: '导入',
@@ -253,6 +260,13 @@ window.__ModuleLoader__.load({
       loadFailed: 'The probe service failed: {reason}',
       vision: 'Image input',
       levels: 'Thinking levels',
+      capacityContext: 'Context',
+      capacityOutput: 'Max output',
+      capacityContextTitle: 'The context window the provider\'s model listing declares; ? means it was not read or not disclosed',
+      capacityOutputTitle: 'The max output the provider\'s model listing declares; ? means it was not read or not disclosed',
+      capacityNotListed: 'The provider did not list this model',
+      capacityNoValue: 'The provider disclosed no capacity',
+      capacityFailed: 'Could not read it: {reason}',
       model: 'Model',
       modelsUnit: 'models',
       import: 'Import',
@@ -387,6 +401,8 @@ window.__ModuleLoader__.load({
 .mcp-yes{color:var(--dsw-alias-state-success-primary)}
 .mcp-no{color:var(--dsw-alias-state-error-primary)}
 .mcp-dim{color:var(--dsw-alias-label-secondary)}
+.mcp-capacity-cell{white-space:nowrap;font-variant-numeric:tabular-nums}
+.mcp-capacity-unknown{margin-left:4px;font-size:11px;color:var(--dsw-alias-state-warn-primary);cursor:help}
 .mcp-detail{margin-top:4px;font-size:12px;color:var(--dsw-alias-label-secondary);word-break:break-word}
 .mcp-diff{margin-top:4px;font-size:12px;color:var(--dsw-alias-label-secondary)}
 .mcp-diff b{font-weight:500;color:var(--dsw-alias-label-primary)}
@@ -410,6 +426,31 @@ window.__ModuleLoader__.load({
     function formatTime(iso) {
       const date = new Date(iso);
       return Number.isNaN(date.getTime()) ? String(iso) : date.toLocaleString();
+    }
+
+    /** The exact token count, for tooltips. */
+    function formatExact(value) {
+      return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value.toLocaleString() : '—';
+    }
+
+    /**
+     * A capacity as the table shows it: `1M`, `384K`. An exact binary or decimal
+     * multiple keeps its own unit, so 1048576 and 1000000 both read as 1M while
+     * 262144 reads as 256K. The exact count stays in the cell's title.
+     */
+    function formatCapacity(value) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '—';
+      const units = [[1e9, 'B'], [1e6, 'M'], [1e3, 'K'], [1 << 30, 'B'], [1 << 20, 'M'], [1 << 10, 'K']];
+      for (const [size, suffix] of units) {
+        if (value >= size && Number.isInteger(value / size)) return `${value / size}${suffix}`;
+      }
+      for (const [size, suffix] of [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']]) {
+        if (value < size) continue;
+        const scaled = value / size;
+        const rounded = scaled >= 10 ? Math.round(scaled) : Math.round(scaled * 10) / 10;
+        return `${rounded}${suffix}`;
+      }
+      return String(value);
     }
 
     function describeInput(t, input) {
@@ -527,6 +568,41 @@ window.__ModuleLoader__.load({
       return h('span', { className: 'mcp-dim' }, t('unknown'), probe.visionDetail ? h('div', { className: 'mcp-detail' }, probe.visionDetail) : null);
     }
 
+    /**
+     * One capacity cell: the configured value, or `current → detected` when the
+     * provider listing declared a different one. A value the listing did not
+     * disclose keeps its configured number and carries a small `?`; the reason
+     * lives in the cell's title so the table stays quiet.
+     */
+    function capacityCell(t, row, field) {
+      if (!row || !row.current) return h('span', { className: 'mcp-dim' }, '—');
+      const current = typeof row.current[field] === 'number' ? row.current[field] : null;
+      if (current === null) return h('span', { className: 'mcp-dim' }, '—');
+      const capacity = row.capacity || null;
+      const patched = row.status === 'done' && row.changed && row.patch && typeof row.patch[field] === 'number'
+        ? row.patch[field]
+        : null;
+      const unknown = row.status === 'done' && capacity
+        && (capacity.state === 'missing' || capacity.state === 'failed');
+      const label = field === 'contextWindow' ? t('capacityContext') : t('capacityOutput');
+      let title = `${label}: ${formatExact(current)} tokens`;
+      if (patched !== null) title = `${label}: ${formatExact(current)} → ${formatExact(patched)} tokens`;
+      else if (unknown) {
+        title = `${label}: ${capacity.state === 'failed'
+          ? interpolate(t('capacityFailed'), { reason: capacity.detail || capacity.code || '—' })
+          : t(capacity.code === 'not-listed' ? 'capacityNotListed' : 'capacityNoValue')}`;
+      }
+      if (patched !== null) {
+        return h('div', { title },
+          h('span', { className: 'mcp-dim' }, formatCapacity(current)),
+          ' → ',
+          h('span', { className: 'mcp-yes' }, formatCapacity(patched)));
+      }
+      return h('div', { title },
+        h('span', { className: row.status === 'done' ? '' : 'mcp-dim' }, formatCapacity(current)),
+        unknown ? h('span', { className: 'mcp-capacity-unknown' }, '?') : null);
+    }
+
     function ModelRow({ t, row, checked, onToggle, onApply, busy, running, autoApply }) {
       let detail = null;
       if (row.status === 'failed' || row.status === 'skipped') {
@@ -534,11 +610,20 @@ window.__ModuleLoader__.load({
       } else if (row.status === 'done' && row.changed && row.proposed.reasoningEfforts === false) {
         detail = h('div', { className: 'mcp-detail' }, row.probe.baseline && row.probe.baseline.thinking ? t('modelReasoning') : t('nonReasoning'));
       }
-      const diff = row.status === 'done' && row.changed
-        ? h('div', { className: 'mcp-diff' },
-          h('div', null, h('b', null, `${t('current')}: `), `${t('vision')} ${describeInput(t, row.current.input)} · ${t('levels')} ${describeEfforts(t, row.current.reasoningEfforts)}`),
-          h('div', null, h('b', null, `${t('suggested')}: `), `${t('vision')} ${describeInput(t, row.proposed.input)} · ${t('levels')} ${describeEfforts(t, row.proposed.reasoningEfforts)}`))
-        : null;
+      let diff = null;
+      if (row.status === 'done' && row.changed) {
+        const lines = [];
+        const currentInput = describeInput(t, row.current && row.current.input);
+        const proposedInput = describeInput(t, row.proposed && row.proposed.input);
+        if (currentInput !== proposedInput) lines.push([t('vision'), currentInput, proposedInput]);
+        const currentEfforts = describeEfforts(t, row.current && row.current.reasoningEfforts);
+        const proposedEfforts = describeEfforts(t, row.proposed && row.proposed.reasoningEfforts);
+        if (currentEfforts !== proposedEfforts) lines.push([t('levels'), currentEfforts, proposedEfforts]);
+        diff = lines.length
+          ? h('div', { className: 'mcp-diff' }, lines.map(([label, from, to]) => h('div', { key: label },
+            h('b', null, `${label}: `), `${from} → ${to}`)))
+          : null;
+      }
       const whole = row.model === '*';
       const canImport = row.status === 'done' && row.changed;
       return h('tr', null,
@@ -548,6 +633,8 @@ window.__ModuleLoader__.load({
           detail, diff),
         h('td', null, visionCell(t, row)),
         h('td', null, whole ? null : levelChips(t, row)),
+        h('td', { className: 'mcp-capacity-cell' }, whole ? null : capacityCell(t, row, 'contextWindow')),
+        h('td', { className: 'mcp-capacity-cell' }, whole ? null : capacityCell(t, row, 'maxTokens')),
         h('td', { className: 'mcp-check-cell' },
           canImport ? h('button', { type: 'button', className: 'mcp-btn', disabled: busy || running || autoApply, onClick: () => onApply(row) }, t('applyOne')) : null,
           h('input', {
@@ -631,7 +718,10 @@ window.__ModuleLoader__.load({
                     disabled,
                     onChange: (event) => toggleModel(provider, model, event.target.checked),
                   }),
-                  model.name || model.id))))) )
+                  model.name || model.id,
+                  typeof model.contextWindow === 'number'
+                    ? h('span', { className: 'mcp-pick-dim' }, ` · ${formatCapacity(model.contextWindow)}`)
+                    : null))))) )
               : h('div', { className: 'mcp-pick-hint' }, probeable.length ? t('pickModelsHint') : t('noProviders')))));
     }
     function Panel({ t, call }) {
@@ -973,19 +1063,23 @@ window.__ModuleLoader__.load({
       const groups = Object.entries(groupByProvider(models)).sort((left, right) => routeOrder(left[0]) - routeOrder(right[0]));
       const table = !run ? h('div', { className: 'mcp-notice' }, t('idle'))
         : !models.length ? null
-          : h('div', { className: 'mcp-scroll' }, h('table', { className: 'mcp-table' },
-            h('thead', null, h('tr', null,
-              h('th', { scope: 'col' }, t('model')), h('th', { scope: 'col' }, t('vision')), h('th', { scope: 'col' }, t('levels')), h('th', { scope: 'col' }, t('import')))),
-            h('tbody', null, groups.flatMap(([provider, rows]) => [
-              h('tr', { key: `group-${provider}`, className: 'mcp-group' },
-                h('td', { colSpan: 4, className: 'mcp-group-cell' }, `${rows[0].providerName || provider} · ${rows.length} ${t('modelsUnit')}`)),
-              ...rows.map((row, index) => h(ModelRow, {
-                key: `${provider}:${index}`, t, row,
-                checked: checked[modelKey(row)] !== false,
-                onToggle: (value) => setChecked((prev) => ({ ...prev, [modelKey(row)]: value })),
-                onApply: (r) => apply(r, true), busy, running, autoApply,
-              })),
-            ]))),
+          : h('div', null,
+            h('div', { className: 'mcp-scroll' }, h('table', { className: 'mcp-table' },
+              h('thead', null, h('tr', null,
+                h('th', { scope: 'col' }, t('model')), h('th', { scope: 'col' }, t('vision')), h('th', { scope: 'col' }, t('levels')),
+                h('th', { scope: 'col', title: t('capacityContextTitle') }, t('capacityContext')),
+                h('th', { scope: 'col', title: t('capacityOutputTitle') }, t('capacityOutput')),
+                h('th', { scope: 'col' }, t('import')))),
+              h('tbody', null, groups.flatMap(([provider, rows]) => [
+                h('tr', { key: `group-${provider}`, className: 'mcp-group' },
+                  h('td', { colSpan: 6, className: 'mcp-group-cell' }, `${rows[0].providerName || provider} · ${rows.length} ${t('modelsUnit')}`)),
+                ...rows.map((row, index) => h(ModelRow, {
+                  key: `${provider}:${index}`, t, row,
+                  checked: checked[modelKey(row)] !== false,
+                  onToggle: (value) => setChecked((prev) => ({ ...prev, [modelKey(row)]: value })),
+                  onApply: (r) => apply(r, true), busy, running, autoApply,
+                })),
+              ])))),
             h('div', { className: 'mcp-legend' },
               h('span', { className: 'mcp-legend-item' }, h('span', { className: 'mcp-chip mcp-on' }, 'high'), t('legendAccepted')),
               h('span', { className: 'mcp-legend-item' }, h('span', { className: 'mcp-chip mcp-off' }, 'medium'), t('legendRejected')),

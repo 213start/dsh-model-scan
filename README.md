@@ -3,8 +3,9 @@
 English | [中文](README.zh.md)
 
 A DSH plugin that scans the models behind your `llm-pi-ai` provider routes and
-writes their real capabilities — image input and accepted thinking levels — into
-the DSH model configuration.
+writes their capabilities — image input, accepted thinking levels, and the
+provider-declared context window and output cap — into the DSH model
+configuration.
 
 ## What it does
 
@@ -17,6 +18,11 @@ the DSH model configuration.
   3. one turn per thinking level (`minimal`, `low`, `medium`, `high`, `xhigh`, `max`) on protocols that expose levels;
   4. an invalid effort value, to learn whether the gateway validates efforts at all;
   5. the `off` spellings, keeping only one that really stops thinking.
+- Asks each selected route's model listing once per run for the context window
+  and output cap it declares — the same discovery the Models page's **Fetch
+  available models** uses — and shows the configured and detected values in the
+  results table. A listing that omits a field leaves the current configuration
+  untouched and marks the value with `?`.
 - Shows the result per key and per model, with a per-model checkbox to import only
   what you want. **Auto-import** writes the ticked models when the probe finishes.
 - Can be stopped mid-probe: finished models keep their results, in-flight requests
@@ -26,9 +32,9 @@ the DSH model configuration.
   the panel, and lists its `cordis.patch.yml.before-*` backups for cleanup after a
   confirmation that repeats every file name. The newest backup stays unchecked as
   a rollback point; the live `cordis.patch.yml` is never offered or touched.
-- Writes `input` and `reasoningEfforts` through the config editor, backs up
-  `cordis.patch.yml` first, and moves the default model off a level that is no
-  longer offered.
+- Writes `input`, `reasoningEfforts` and detected `contextWindow` / `maxTokens`
+  through the config editor, backs up `cordis.patch.yml` first, and moves the
+  default model off a level that is no longer offered.
 
 ## Requirements
 
@@ -61,8 +67,12 @@ the DSH model configuration.
 
 - The plugin sends short requests to the selected models with the credentials
   already configured for their routes; requests go only to those gateways.
+- It also asks each selected route's model-listing endpoint once per run (no
+  prompt is sent and no tokens are spent) to read the declared context window
+  and output cap.
 - It reads the `providers` dictionary of `@deepseek-ai/dsh-llm-pi-ai` and writes
-  `input` / `reasoningEfforts` for the models you import.
+  `input` / `reasoningEfforts` / `contextWindow` / `maxTokens` for the models you
+  import.
 - Each import backs up the profile's `cordis.patch.yml` first and may switch the
   default model to another offered level.
 - Turning the plugin off removes the panel; written model configuration stays.
@@ -71,7 +81,7 @@ the DSH model configuration.
 
 | File | Role |
 |---|---|
-| `index.js` | Host half: the `modelCapabilityProbe` Remote service (`status`, `start`, `cancel`, `apply`, `reveal`, `reset`, `backups`, `cleanupBackups`) |
+| `index.js` | Host half: the `modelCapabilityProbe` Remote service (`status`, `start`, `cancel`, `apply`, `reveal`, `reset`, `backups`, `cleanupBackups`) and the model-listing lookup behind detected `contextWindow` / `maxTokens` values |
 | `probe.js` | Wire-level probes for the four pi-ai protocol families |
 | `client.js` | Browser half: mounts the Remote contribution and renders the Plugins tab |
 | `locale/*.json`, `docs/`, `icon.svg` | Plugin Manager display metadata, feature image and icon |

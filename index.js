@@ -43,6 +43,14 @@ const { Remote, RemoteError, TypertRemoteService } = await loadTypertProtocol()
 const PI_AI_ENTRY = 'include:llm-pi-ai'
 const SERVICE = 'modelCapabilityProbe'
 const CONCURRENCY = 2
+/** How long one provider's model listing may take before the probe goes on without it. */
+const DISCOVERY_TIMEOUT_MS = 30_000
+/** llm-pi-ai's last-resort capacity for a model whose route declares no default. */
+const DEFAULT_CONTEXT_WINDOW = 1_000_000
+/** llm-pi-ai's last-resort output cap for a model whose route declares no default. */
+const DEFAULT_MAX_TOKENS = 128_000
+/** The facts known about a model before it was contacted. */
+const UNPROBED = { vision: 'unknown', levelsProbed: false, validates: null }
 
 /**
  * Mark a public instance method as a Remote endpoint. This is the `@Remote`
@@ -129,6 +137,30 @@ function effectiveInput(model, profile) {
 }
 
 /**
+ * The context window the configuration effectively applies to one model: its
+ * own `contextWindow`, then the route's `defaultContextWindow`, then
+ * llm-pi-ai's own fallback. A model whose provider ships a catalog entry can
+ * resolve to that value instead, which the discovery below reports.
+ */
+function effectiveContext(entry, profile) {
+  for (const value of [entry?.contextWindow, profile?.defaultContextWindow]) {
+    if (Number.isInteger(value) && value > 0) return value
+  }
+  return DEFAULT_CONTEXT_WINDOW
+}
+
+/**
+ * The output cap the configuration effectively applies to one model: its own
+ * `maxTokens`, then the route's `defaultMaxTokens`, then llm-pi-ai's fallback.
+ */
+function effectiveMaxTokens(entry, profile) {
+  for (const value of [entry?.maxTokens, profile?.defaultMaxTokens]) {
+    if (Number.isInteger(value) && value > 0) return value
+  }
+  return DEFAULT_MAX_TOKENS
+}
+
+/**
  * List every configured provider route with whether it can be probed.
  * @param providers - the effective `providers` dictionary.
  * @returns one entry per route, in configuration order.
@@ -138,7 +170,11 @@ function listProviders(providers) {
     const models = Array.isArray(profile?.models)
       ? profile.models
         .filter((model) => model && typeof model.id === 'string')
-        .map((model) => ({ id: model.id, name: model.name || model.id }))
+        .map((model) => ({
+          id: model.id,
+          name: model.name || model.id,
+          contextWindow: Number.isInteger(model.contextWindow) && model.contextWindow > 0 ? model.contextWindow : null,
+        }))
       : []
     const base = { key, displayName: profile?.displayName || key, api: profile?.api ?? '', modelCount: models.length, models }
     if (profile?.apiKeyEnv === undefined) return { ...base, probeable: false, reason: 'missing-credential-ref' }
@@ -205,14 +241,25 @@ function collectTargets(providers, selection) {
 }
 
 /**
- * Proposed `input` and `reasoningEfforts` for one model, from its probe facts.
+ * Proposed `input`, `reasoningEfforts`, `contextWindow` and `maxTokens` for one
+ * model, from its probe facts and the provider's own model listing.
  * The Off ("close thinking") level is deliberately not produced: the user
  * disabled it. A pre-existing `off` entry in the configuration is not treated
  * as a difference and is left untouched, so importing never churns the config.
+ *
+ * Capacities are not something a probe can measure: the provider's model
+ * listing declares them, and only a listing that declares a positive count is
+ * written. A listing that omits a field keeps the value the configuration
+ * already implies, so a gateway without capacity metadata never loses what it
+ * had.
+ * @param capacity - the listing facts for this model:
+ *   `{ state: 'pending' | 'detected' | 'missing' | 'failed', contextWindow?, maxTokens?, code?, detail? }`.
  */
-export function propose(entry, profile, probe) {
+export function propose(entry, profile, probe, capacity) {
   const currentInput = effectiveInput(entry, profile)
   const currentEfforts = entry.reasoningEfforts
+  const currentContext = effectiveContext(entry, profile)
+  const currentMaxTokens = effectiveMaxTokens(entry, profile)
   const input = probe.vision === 'supported' ? ['text', 'image']
     : probe.vision === 'unsupported' ? ['text'] : currentInput
   let efforts
@@ -237,7 +284,76 @@ export function propose(entry, profile, probe) {
     return rest
   }
   if (!same(dropOff(efforts), dropOff(currentEfforts))) next.reasoningEfforts = efforts
-  return { current: { input: currentInput, reasoningEfforts: currentEfforts ?? null }, proposed: { input, reasoningEfforts: efforts ?? null }, patch: next, changed: Object.keys(next).length > 0 }
+  const state = typeof capacity?.state === 'string' ? capacity.state : 'pending'
+  const detectedContext = state === 'detected' && Number.isInteger(capacity?.contextWindow) && capacity.contextWindow > 0
+    ? capacity.contextWindow
+    : null
+  const detectedMaxTokens = state === 'detected' && Number.isInteger(capacity?.maxTokens) && capacity.maxTokens > 0
+    ? capacity.maxTokens
+    : null
+  if (detectedContext !== null && detectedContext !== currentContext) next.contextWindow = detectedContext
+  if (detectedMaxTokens !== null && detectedMaxTokens !== currentMaxTokens) next.maxTokens = detectedMaxTokens
+  return {
+    current: { input: currentInput, reasoningEfforts: currentEfforts ?? null, contextWindow: currentContext, maxTokens: currentMaxTokens },
+    proposed: {
+      input,
+      reasoningEfforts: efforts ?? null,
+      contextWindow: next.contextWindow ?? currentContext,
+      maxTokens: next.maxTokens ?? currentMaxTokens,
+    },
+    capacity: {
+      state,
+      code: capacity?.code ?? null,
+      detail: capacity?.detail ?? null,
+      contextWindow: detectedContext,
+      maxTokens: detectedMaxTokens,
+    },
+    patch: next,
+    changed: Object.keys(next).length > 0,
+  }
+}
+
+/**
+ * The capacity facts one provider listing supplied for one model.
+ * @param listing - `{ state, models, code, detail }` for the route, or undefined
+ *   while it is still to be asked.
+ * @param model - the configured model id.
+ * @returns the state the page reports and the capacities declared, if any.
+ */
+function capacityFor(listing, model) {
+  if (!listing) return { state: 'pending', contextWindow: null, maxTokens: null }
+  if (listing.state === 'failed') {
+    return { state: 'failed', code: listing.code, detail: listing.detail, contextWindow: null, maxTokens: null }
+  }
+  const found = listing.models instanceof Map ? listing.models.get(model) : undefined
+  if (!found) return { state: 'missing', code: 'not-listed', contextWindow: null, maxTokens: null }
+  const declared = (value) => Number.isInteger(value) && value > 0
+  const contextWindow = declared(found.contextWindow) ? found.contextWindow : null
+  const maxTokens = declared(found.maxTokens) ? found.maxTokens : null
+  if (contextWindow === null && maxTokens === null) {
+    return { state: 'missing', code: 'no-capacity', contextWindow: null, maxTokens: null }
+  }
+  return { state: 'detected', contextWindow, maxTokens }
+}
+
+/**
+ * Give a run saved before capacities existed the configuration's own current
+ * values, so its capacity columns are not empty. Nothing is fetched here: a
+ * listing is only read by a probe. Rows that already carry a capacity state —
+ * even a failed one — are left untouched.
+ * @param run - the loaded run, if any.
+ * @param providers - the effective `providers` dictionary.
+ */
+function hydrateCapacities(run, providers) {
+  if (!run || run.state === 'running') return
+  if (!run.models.some((row) => row.status === 'done' && !row.capacity)) return
+  for (const row of run.models) {
+    if (row.status !== 'done' || row.capacity) continue
+    const profile = providers[row.provider]
+    const entry = Array.isArray(profile?.models) ? profile.models.find((model) => model && model.id === row.model) : undefined
+    if (!profile || !entry) continue
+    Object.assign(row, propose(entry, profile, row.probe ?? UNPROBED, { state: 'pending' }))
+  }
 }
 
 /**
@@ -256,6 +372,8 @@ export function mergePatches(providers, byProvider) {
       if (!model) continue
       if (row.patch.input) model.input = row.patch.input
       if (row.patch.reasoningEfforts !== undefined) model.reasoningEfforts = row.patch.reasoningEfforts
+      if (row.patch.contextWindow !== undefined) model.contextWindow = row.patch.contextWindow
+      if (row.patch.maxTokens !== undefined) model.maxTokens = row.patch.maxTokens
     }
     profile.models = models
     next[key] = profile
@@ -451,7 +569,11 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
     let providers = []
     let providersError = null
     try {
-      providers = listProviders(readProviders(this.ctx))
+      const dictionary = readProviders(this.ctx)
+      providers = listProviders(dictionary)
+      // A run saved before capacities existed shows the configuration's own
+      // values instead of empty columns; the next probe fills the listed ones.
+      hydrateCapacities(this.runs.current, dictionary)
     } catch (error) {
       providersError = { code: error?.code ?? 'model-probe/config-unavailable', message: String(error?.message ?? error) }
     }
@@ -582,7 +704,7 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
       run.models.push({
         provider: target.provider, providerName: target.providerName, api: target.api,
         model: target.model, modelName: target.modelName, status: 'pending', code: null, detail: '',
-        probe: null, ...propose(target.entry, target.profile, { vision: 'unknown', levelsProbed: false, validates: null }),
+        probe: null, ...propose(target.entry, target.profile, UNPROBED),
       })
     }
     this.runs.current = run
@@ -591,11 +713,100 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
     return snapshot(this.runs)
   }
 
+  /**
+   * Ask the provider's model listing what it declares about its models — the
+   * same discovery the Models page runs for "Fetch available models". A route
+   * that has no registered discovery, an endpoint that cannot answer, or a
+   * listing that omits capacities is reported, never thrown: the probe goes on
+   * with the configuration's own values.
+   * @param provider - the route key being probed.
+   * @param profile - the route profile supplying api and baseURL.
+   * @param signal - the run's cancellation.
+   * @returns `{ state: 'detected', models }`, or `{ state: 'failed', code, detail }`.
+   */
+  async discoverCapacities(provider, profile, signal) {
+    let llm
+    try { llm = this.ctx.get('llm') } catch { llm = undefined }
+    if (!llm || typeof llm.discoverModels !== 'function' || typeof llm.listConfigurableProviders !== 'function') {
+      return { state: 'failed', code: 'no-discovery', detail: 'The llm service does not provide model discovery' }
+    }
+    // The namespace is owned by the route's adapter row; the provider directory
+    // is what the Models page reads it from, so the plugin reads it there too
+    // instead of guessing the row id.
+    let settingsNs
+    try {
+      const entries = llm.listConfigurableProviders()
+      settingsNs = (Array.isArray(entries) ? entries : []).find((entry) => entry?.provider === provider)?.settingsNs
+    } catch (error) {
+      return { state: 'failed', code: 'no-discovery', detail: String(error?.message ?? error).slice(0, 240) }
+    }
+    if (!settingsNs) return { state: 'failed', code: 'no-discovery', detail: 'This route has no registered model discovery' }
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(new Error('model discovery timed out')), DISCOVERY_TIMEOUT_MS)
+    const abort = () => controller.abort(signal?.reason)
+    signal?.addEventListener('abort', abort, { once: true })
+    try {
+      const models = await llm.discoverModels(
+        settingsNs,
+        { provider, api: profile.api, baseURL: profile.baseURL },
+        controller.signal,
+      )
+      const byId = new Map()
+      for (const model of Array.isArray(models) ? models : []) {
+        if (model && typeof model.id === 'string' && !byId.has(model.id)) byId.set(model.id, model)
+      }
+      return { state: 'detected', models: byId }
+    } catch (error) {
+      if (signal?.aborted) return { state: 'failed', code: 'cancelled', detail: 'cancelled' }
+      return {
+        state: 'failed',
+        code: error?.code === 'NO_DISCOVERY' ? 'no-discovery' : 'discovery-failed',
+        detail: String(error?.message ?? error).slice(0, 240),
+      }
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+    }
+  }
+
+  /**
+   * Ask each named route's model listing for the capacities it declares.
+   * @param routes - provider key → route profile.
+   * @param signal - the run's cancellation.
+   * @returns provider key → listing state.
+   */
+  async readListings(routes, signal) {
+    const listings = new Map()
+    for (const [provider, profile] of routes) {
+      if (signal?.aborted) break
+      listings.set(provider, await this.discoverCapacities(provider, profile, signal))
+    }
+    return listings
+  }
+
   /** Probe every target of one run with bounded concurrency. */
   async execute(run, targets) {
     const controller = new AbortController()
     run.cancel = () => controller.abort()
     const aborted = () => controller.signal.aborted
+    // The provider's own model listing is where capacities come from: ask it
+    // once per route, exactly as the Models page does, and offer what it
+    // declares. A listing that fails or omits a field never changes the
+    // configuration; the probe itself goes on.
+    const listings = new Map()
+    if (!aborted()) {
+      const routes = new Map()
+      for (const target of targets) if (!routes.has(target.provider)) routes.set(target.provider, target.profile)
+      for (const [provider, listing] of await this.readListings(routes, controller.signal)) {
+        listings.set(provider, listing)
+        for (const target of targets) {
+          if (target.provider !== provider) continue
+          const row = run.models.find((m) => m.provider === target.provider && m.model === target.model)
+          if (!row || row.status !== 'pending') continue
+          Object.assign(row, propose(target.entry, target.profile, UNPROBED, capacityFor(listings.get(provider), target.model)))
+        }
+      }
+    }
     // A cancelled target keeps no partial probe facts: importing a half-detected
     // model would write capabilities the probe could not establish.
     const cancelRow = (row) => {
@@ -625,7 +836,7 @@ export default class ModelCapabilityProbe extends TypertRemoteService {
         if (probe.cancelled) { cancelRow(row); return }
         const { cancelled: _cancelled, ...facts } = probe
         row.probe = facts
-        Object.assign(row, propose(target.entry, target.profile, facts))
+        Object.assign(row, propose(target.entry, target.profile, facts, capacityFor(listings.get(target.provider), target.model)))
         if (!facts.baseline.ok) {
           row.status = 'failed'; row.code = `baseline-${facts.baseline.code}`; row.detail = facts.baseline.message
         } else row.status = 'done'
